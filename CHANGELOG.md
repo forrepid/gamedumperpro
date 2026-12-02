@@ -2,6 +2,33 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.6] — 2026-11-22
+
+### Eklendi — Şekil doğrulayıcılar: GWorld/GEngine/GInstance (patternsleuth-tipi)
+
+**Neden:** REFERENCES.md 12.3 — GWorld bugün fırsatçı bulunuyordu (yalnız sınıf-adı
+eşleşmesi); GEngine/GInstance hiç bulunmuyordu. Şekil tabanlı doğrulama hem sahte
+pozitifleri azaltır hem de canlı araçlama için keşif katmanını genelleştirir.
+
+**SigFinder (`src/sig/*`):**
+- Genel `ShapeSpec` + `HeuristicScan_Shape` motoru; eski GWorld özel yolu aynı
+  motoru kullanır (`World` + PersistentLevel şartı)
+- Doğrulayıcılar (maliyet sırasıyla): sınıf adı → Super zinciri (stSuperOff,
+  derinlik 16; GameEngine için "Engine" halkası zorunlu) → Outer zinciri makullüğü
+  (8 seviye, null sonlanabilir) → UWorld için slot penceresi [obj+0x28,0x180):
+  PersistentLevel adayının sınıf adı "Level" (offset tablosuz, şekil tabanlı)
+- Oylama: adayın data-bölümündeki farklı slot sayısı oyu; tekil kazanan veya tek
+  aday kabul; 2-3 eşit oy red; 4+ aday = "belirsiz, reddedildi" (eski eşik korunur)
+- Yeni `FindGEngine` / `FindGInstance`; main.cpp sinyal taramasına bağlandı;
+  sigs.txt çıktılarına GEngine/GInstance satırları (primary + extended desen)
+
+**Doğrulama:** python sentez fixture (`tests/sig_shape_fixture.py` — min-x64 PE +
+FNamePool + sahte UObject grafı) + gerçek SigFinder/NameArray/PEFile hattını süren
+`tests/sig_shape_harness.cpp` (CMake hedefinde değil, başlığında manuel g++ komutu):
+World/GEngine/GInstance doğru VA + oy/kanıt özetleri; decoy (Level'siz World)
+oylamada eleniyor; 4-esit-aday belirsizlik varyantı temiz red; regresyonlar temiz
+(11 profil, AXML e2e); 0 yeni uyarı.
+
 ## [0.5.5] — 2026-11-22
 
 ### Eklendi — UE sürüm tablosu 5.4+ (yalnızca veri ekleme)

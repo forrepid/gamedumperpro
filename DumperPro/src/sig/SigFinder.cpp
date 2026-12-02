@@ -6,6 +6,8 @@
 //   2. config pattern from games.ini               (scanned + validated)
 //   3. built-in signature candidates               (scanned + validated)
 //   4. heuristic struct scan over data sections    (validated)
+//   5. shape scan (GWorld/GEngine/GInstance): patternsleuth tarzi sekil
+//      dogrulayicilar + oylama (ShapeSpec / HeuristicScan_Shape)
 // Every candidate must pass structural validation before it is accepted.
 // ============================================================================
 #include "sig/SigFinder.h"
@@ -290,55 +292,219 @@ u64 SigFinder::HeuristicScan_GObjects(SigHit& hit, std::string* via) {
     return 0;
 }
 
-u64 SigFinder::HeuristicScan_GWorld(SigHit& hit, std::string* via) {
-    if (!names_ || names_->Num() <= 0) return 0;
+// ---------------------------------------------------------------------------
+// shape validators (patternsleuth tarzi genel sekil taramasi)
+// ---------------------------------------------------------------------------
+
+// i32 FName indeksini okuyup ismi dondurur; gecersizse "" (zincir yuruyusleri
+// ve sinif adi okumalari ortak bu yardimciyi kullanir).
+std::string SigFinder::ReadNameAt(u64 addr) const {
+    if (!names_) return "";
+    i32 idx = 0;
+    if (!r_.ReadI32(addr, idx)) return "";
+    if (idx < 0 || idx >= names_->Num()) return "";
+    return names_->Get(idx);
+}
+
+// Tek hedef nesne icin sekil dogrulamasini uygular (maliyet sirasi: sinif adi ->
+// super zinciri -> outer zinciri -> slot penceresi). Tum okumalar r_ uzerinden,
+// sinirli ve guvenli; cop bellek asla crash uretmez.
+bool SigFinder::ShapeValidateTarget(u64 target, const ShapeSpec& spec, ShapeEvidence& ev) const {
+    const i32 nameCount = names_ ? names_->Num() : 0;
+    if (!spec.className || nameCount <= 0) return false;
+
+    // 1) class ptr + class adi (en ucuz kontrol)
+    u64 cls = 0;
+    if (!r_.ReadPtr(target + off_.objClassOff, cls) || !PlausibleHeapPtr(cls)) return false;
+    if (ReadNameAt(cls + off_.objNameOff) != spec.className) return false;
+
+    // hedef nesnenin kendi FName indeksi de gecerli olmali (eski davranis korunur)
+    i32 objNameIdx = 0;
+    if (!r_.ReadI32(target + off_.objNameOff, objNameIdx)) return false;
+    if (objNameIdx < 0 || objNameIdx >= nameCount) return false;
+
+    // 2) superHint: CLASS Super zinciri (UStruct::Super = stSuperOff 0x30;
+    //    UField::Next = fieldNextOff 0x28 DEGIL). Derinlik 16 ile sinirli.
+    if (spec.superHint) {
+        bool found = false;
+        u64 s = cls;
+        for (int depth = 0; depth < 16; depth++) {
+            u64 sup = 0;
+            if (!r_.ReadPtr(s + off_.stSuperOff, sup) || !sup) break;      // null: zincir sonu
+            if (!PlausibleHeapPtr(sup)) break;                              // cop: zincir bozuk
+            const std::string supName = ReadNameAt(sup + off_.objNameOff);
+            if (supName.empty()) break;                                     // gecersiz ad
+            if (supName == spec.superHint) { found = true; break; }
+            s = sup;
+        }
+        ev.superOk = found;
+        if (!found) return false;
+    }
+
+    // 3) outer zinciri makul mu: null sonlanir ya da her seviye
+    //    {heap ptr + gecerli ad idx}; en fazla 8 seviye.
+    if (spec.outerChainPlausible) {
+        bool ok = false;
+        u64 o = target;
+        for (int depth = 0; depth < 8; depth++) {
+            u64 out = 0;
+            if (!r_.ReadPtr(o + off_.objOuterOff, out)) break;  // okunamaz: makul degil
+            if (!out) { ok = true; break; }                     // null outer: zincir sonu
+            if (!PlausibleHeapPtr(out)) break;
+            i32 idx = 0;
+            if (!r_.ReadI32(out + off_.objNameOff, idx)) break;
+            if (idx < 0 || idx >= nameCount) break;
+            o = out;
+        }
+        ev.outerOk = ok;
+        if (!ok) return false;
+    }
+
+    // 4) slot penceresi [obj+0x28, obj+0x180): persistentLevel zorunlu arama,
+    //    slotBackrefHint opsiyonel kanit. Pencere 0x158/8 = 44 slot, okunamaz
+    //    bellekte sinirlenir.
+    if (spec.persistentLevel || spec.slotBackrefHint) {
+        constexpr u32 kSlotWinStart = 0x28;
+        constexpr u32 kSlotWinEnd   = 0x180;
+        for (u32 so = kSlotWinStart; so + 8 <= kSlotWinEnd; so += 8) {
+            u64 v = 0;
+            if (!r_.ReadPtr(target + so, v)) break;   // okunamaz: pencere bitti
+            if (!PlausibleHeapPtr(v)) continue;
+            u64 sc = 0;
+            if (!r_.ReadPtr(v + off_.objClassOff, sc) || !PlausibleHeapPtr(sc)) continue;
+            const std::string slotCls = ReadNameAt(sc + off_.objNameOff);
+            if (spec.persistentLevel && !ev.levelOk && slotCls == "Level") {
+                ev.levelOk = true;
+                ev.levelSlotOff = so;
+            }
+            if (spec.slotBackrefHint && !ev.backrefOk && !slotCls.empty() &&
+                slotCls.find(spec.slotBackrefHint) != std::string::npos) {
+                ev.backrefOk = true;
+                ev.backrefSlotOff = so;
+            }
+            if ((!spec.persistentLevel || ev.levelOk) &&
+                (!spec.slotBackrefHint || ev.backrefOk)) break;
+        }
+        if (spec.persistentLevel && !ev.levelOk) return false;
+    }
+
+    return true;
+}
+
+// Genel sekil taramasi: data-section qword'leri (ayni aralik/limit: 4M qword,
+// erken kes) taranir; gecerli adaylar oy sayisiyla toplanir, en cok oyu alan
+// aday yalnizca rakibinden kesin fazla oy aliyorsa (veya tek adaysa) kabul
+// edilir. >= 4 ayrt aday -> belirsiz -> 0 (eski davranisla ayni).
+u64 SigFinder::HeuristicScan_Shape(const ShapeSpec& spec, SigHit& hit, std::string* via) {
+    if (!spec.className || !names_ || names_->Num() <= 0) return 0;
+
+    struct ShapeCand {
+        u64 va = 0;
+        u32 votes = 0;
+        ShapeEvidence ev;
+        u32 firstSlotRva = 0;   // ilk gorulen data slotu (genisletilmis desen uretimi)
+    };
+    std::vector<ShapeCand> cands;
 
     std::vector<DataRange> ranges = DataSectionRanges(img_);
     u64 scanned = 0;
     constexpr u64 kMaxQwords = 4'000'000;
-    std::vector<u64> found;
 
     for (const DataRange& dr : ranges) {
         const u32 end = dr.rva + dr.size - 8;
         for (u32 rva = dr.rva; rva < end && scanned < kMaxQwords; rva += 8, scanned++) {
             const u8* p = img_.RvaPtr(rva);
             if (!p) break;
-            u64 cand = 0;
-            memcpy(&cand, p, 8);
-            if (!PlausibleHeapPtr(cand)) continue;
+            u64 target = 0;
+            memcpy(&target, p, 8);
+            if (!PlausibleHeapPtr(target)) continue;
 
-            // object class name must be "World"
-            u64 cls = 0;
-            if (!r_.ReadPtr(cand + off_.objClassOff, cls)) continue;
-            if (!PlausibleHeapPtr(cls)) continue;
-            i32 nameIdx = 0;
-            if (!r_.ReadI32(cls + off_.objNameOff, nameIdx)) continue;
-            if (nameIdx < 0 || nameIdx >= names_->Num()) continue;
-            if (names_->Get(nameIdx) != "World") continue;
-
-            // the world object itself must have a valid name
-            i32 objNameIdx = 0;
-            if (!r_.ReadI32(cand + off_.objNameOff, objNameIdx)) continue;
-            if (objNameIdx < 0 || objNameIdx >= names_->Num()) continue;
-
-            found.push_back(cand);
-            if (found.size() >= 4) break;
+            ShapeCand* c = nullptr;
+            for (ShapeCand& e : cands) {
+                if (e.va == target) { c = &e; break; }
+            }
+            if (!c) {
+                if (cands.size() >= 4) break;   // >= 4 ayrt aday: belirsiz (asagida raporlanir)
+                ShapeEvidence ev;
+                if (!ShapeValidateTarget(target, spec, ev)) continue;
+                ShapeCand nc;
+                nc.va = target;
+                nc.ev = ev;
+                nc.firstSlotRva = rva;
+                cands.push_back(nc);
+                c = &cands.back();
+            }
+            c->votes++;   // ayni hedefe isaret eden her slot bir oy
         }
-        if (found.size() >= 4 || scanned >= kMaxQwords) break;
+        if (cands.size() >= 4 || scanned >= kMaxQwords) break;
     }
 
-    if (found.empty()) return 0;
-    if (found.size() >= 4) {
-        Log::Warn("GWorld heuristic ambiguous (%llu candidates)", (unsigned long long)found.size());
+    if (cands.empty()) return 0;
+    if (cands.size() >= 4) {
+        Log::Warn("SigFinder[%s]: sekil taramasi belirsiz (%llu aday), red edildi",
+                  spec.className, (unsigned long long)cands.size());
         return 0;
     }
 
+    std::stable_sort(cands.begin(), cands.end(),
+                     [](const ShapeCand& a, const ShapeCand& b) { return a.votes > b.votes; });
+    if (cands.size() > 1 && cands[0].votes <= cands[1].votes) {
+        Log::Warn("SigFinder[%s]: sekil taramasi oy esitligi (%u oy), red edildi",
+                  spec.className, cands[0].votes);
+        return 0;
+    }
+
+    const ShapeCand& best = cands[0];
+
     SigHit h;
-    h.va = found[0];
-    h.via = "heuristic struct scan";
+    h.va = best.va;                       // isaret edilen hedef nesne VA'si (eski davranis)
+    h.hitOffset = best.firstSlotRva;
+    h.via = std::string("shape scan (") + spec.className + ")";
+    // Kazanan slotun cevresinden yeniden kullanilabilir veri deseni (heuristic
+    // adaylarin kod imzasi yoktur; primary() extended uzerinden yazilir).
+    h.extended = PatternScanner::BuildExtendedSig(img_.Data.data(), img_.Data.size(),
+                                                  best.firstSlotRva, 8, 0, 8, 8, 8);
     hit = h;
-    if (via) *via = "heuristic struct scan";
-    return found[0];
+    if (via) *via = h.via;
+
+    // kanit ozeti
+    std::string ev = "sinif=" + std::string(spec.className);
+    if (spec.superHint)
+        ev += std::string(", super=") + (best.ev.superOk ? spec.superHint : "yok");
+    ev += std::string(", outer=") + (best.ev.outerOk ? "ok" : "yok");
+    if (spec.persistentLevel) {
+        if (best.ev.levelOk) {
+            char sbuf[24];
+            snprintf(sbuf, sizeof(sbuf), "+0x%X", best.ev.levelSlotOff);
+            ev += std::string(", level=slot ") + sbuf;
+        } else {
+            ev += ", level=yok";
+        }
+    }
+    if (spec.slotBackrefHint) {
+        if (best.ev.backrefOk) {
+            char bbuf[24];
+            snprintf(bbuf, sizeof(bbuf), "+0x%X", best.ev.backrefSlotOff);
+            ev += std::string(", backref=") + spec.slotBackrefHint + " (slot " + bbuf + ")";
+        } else {
+            ev += ", backref=yok";
+        }
+    }
+    Log::Ok("SigFinder[%s]: sekil taramasi adayi kabul @ %s (%u slot oyu; %s)",
+            spec.className, Hex(best.va).c_str(), best.votes, ev.c_str());
+    return best.va;
+}
+
+u64 SigFinder::HeuristicScan_GWorld(SigHit& hit, std::string* via) {
+    // UWorld sekli: sinif adi "World" (World UClass'inin Super'i UObject yakinidir,
+    // superHint kullanilmaz), outer zinciri makul, pencerede PersistentLevel slotu.
+    ShapeSpec spec;
+    spec.className = "World";
+    spec.superHint = nullptr;
+    spec.outerChainPlausible = true;
+    spec.persistentLevel = true;
+    spec.slotBackrefHint = nullptr;
+    return HeuristicScan_Shape(spec, hit, via);
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +604,36 @@ u64 SigFinder::FindGObjectsImpl(std::string* via) {
 
 u64 SigFinder::FindGWorld(std::string* via) {
     u64 va = HeuristicScan_GWorld(GWorldHit, via);
-    if (va) Log::Debug("SigFinder[GWorld]: heuristic hit @ %s", Hex(va).c_str());
+    if (va) Log::Debug("SigFinder[GWorld]: shape scan hit @ %s", Hex(va).c_str());
+    return va;
+}
+
+u64 SigFinder::FindGEngine(std::string* via) {
+    // GameEngine sekli: sinif "GameEngine", Super zinciri "Engine" icermeli
+    // (GameEngine extends Engine); outer genelde null -> null zincir makul sayilir.
+    ShapeSpec spec;
+    spec.className = "GameEngine";
+    spec.superHint = "Engine";
+    spec.outerChainPlausible = true;
+    spec.persistentLevel = false;
+    spec.slotBackrefHint = nullptr;
+    u64 va = HeuristicScan_Shape(spec, GEngineHit, via);
+    if (va) Log::Debug("SigFinder[GEngine]: shape scan hit @ %s", Hex(va).c_str());
+    return va;
+}
+
+u64 SigFinder::FindGInstance(std::string* via) {
+    // GameInstance sekli: sinif "GameInstance", superHint yok, outer zinciri makul
+    // (gercek hayatta GameInstance outer'i genelde null/WorldContext: zincir null
+    // ile sonlanir; makul olmayan kopruge red).
+    ShapeSpec spec;
+    spec.className = "GameInstance";
+    spec.superHint = nullptr;
+    spec.outerChainPlausible = true;
+    spec.persistentLevel = false;
+    spec.slotBackrefHint = nullptr;
+    u64 va = HeuristicScan_Shape(spec, GInstanceHit, via);
+    if (va) Log::Debug("SigFinder[GInstance]: shape scan hit @ %s", Hex(va).c_str());
     return va;
 }
 

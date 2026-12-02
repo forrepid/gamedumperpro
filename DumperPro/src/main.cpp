@@ -716,6 +716,12 @@ static void WriteSignatureFiles(const std::string& game, const SigFinder& sf, co
         if (sf.GWorldHit.va && !primary(sf.GWorldHit).empty()) {
             out << "GWorld = " << primary(sf.GWorldHit) << " ; va: 0x" << std::hex << sf.GWorldHit.va << "\n" << std::dec;
         }
+        if (sf.GEngineHit.va && !primary(sf.GEngineHit).empty()) {
+            out << "GEngine = " << primary(sf.GEngineHit) << " ; va: 0x" << std::hex << sf.GEngineHit.va << "\n" << std::dec;
+        }
+        if (sf.GInstanceHit.va && !primary(sf.GInstanceHit).empty()) {
+            out << "GInstance = " << primary(sf.GInstanceHit) << " ; va: 0x" << std::hex << sf.GInstanceHit.va << "\n" << std::dec;
+        }
     }
 
     std::ofstream out2(outDir / (game + "_sigs.txt"), std::ios::binary | std::ios::trunc);
@@ -1325,11 +1331,19 @@ int main(int argc, char** argv) {
         Log::Ok("Objects parsed: %llu entries (%s)", (unsigned long long)objects.Num(), objects.LayoutInfo().c_str());
     }
 
-    // ---- GWorld (optional) ----
+    // ---- GWorld / GEngine / GInstance (optional, shape scan) ----
     {
         std::string via;
         u64 gw = sigFinder2.FindGWorld(&via);
         if (gw) Log::Ok("GWorld @ 0x%llX (via %s)", (unsigned long long)gw, via.c_str());
+
+        std::string viaE;
+        u64 ge = sigFinder2.FindGEngine(&viaE);
+        if (ge) Log::Ok("GEngine @ 0x%llX (via %s)", (unsigned long long)ge, viaE.c_str());
+
+        std::string viaI;
+        u64 gi = sigFinder2.FindGInstance(&viaI);
+        if (gi) Log::Ok("GInstance @ 0x%llX (via %s)", (unsigned long long)gi, viaI.c_str());
     }
 
     // ---- offset probing ----

@@ -1,0 +1,5 @@
+image_base=0x180000000
+gnames_va=0x180002000
+gworld_va=0x180002660
+gengine_va=0x180002AE0
+ginstance_va=0x180002B20

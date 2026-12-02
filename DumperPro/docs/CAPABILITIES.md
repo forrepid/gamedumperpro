@@ -298,6 +298,28 @@ gomulu sayfasina tasinadi (kaynak: roadmap 2.1 maddesi):
   zarif 400; /health, ana sayfa, /api/processes, /api/dump regresyonlari
   temiz; HttpServer.cpp -Wall -Wextra tekil denetim 0 yeni uyari
 
+### 1.19 Sekil dogrulayicilar: GWorld/GEngine/GInstance (patternsleuth-tipi - YENI - TAMAMLANDI)
+
+REFERENCES.md 12.3 maddesi: SigFinder'a genel `ShapeSpec` + `HeuristicScan_Shape`
+motoru eklendi (eski GWorld ozel yolu ayni motoru kullanir):
+- Dogrulayicilar (maliyet sirasiyla): sinif ad eslesmesi -> Super zinciri yuruyusu
+  (stSuperOff, derinlik 16, heap+gecerli ad; GameEngine icin "Engine" ipucu) ->
+  Outer zinciri makullugu (8 seviye, null sonlanabilir) -> UWorld icin slot
+  penceresi [obj+0x28,0x180): PersistentLevel adayinin sinif adi "Level"
+  (offset tablosu YOK, sekil tabanli - patternsleuth semantigi)
+- Oylama: her adayin data-bolumundeki farkli slot sayisi oyu; en cok oyu alan
+  aday yalniz katilisi (2-3 esit oy red) veya tek adaysa kabul edilir; 4+
+  aday = "belirsiz, red edildi" (eski davranis korunur)
+- FindGEngine (GameEngine+Engine zinkiri) ve FindGInstance (GameInstance+outer)
+  yeni bulucular; main.cpp GWorld bloguna siglandi, sigs.txt ciktilarina
+  GEngine/GInstance satirlari eklendi (primary + extended desen dahil)
+- Dogrulama: python sentez fixture `tests/sig_shape_fixture.py` (min-x64-PE +
+  FNamePool + sahte UObject grafi) + `tests/sig_shape_harness.cpp` (gercek
+  SigFinder/NameArray/PEFile hattini surer, CMake hedefinde DEGIL, manuel g++
+  komutu basliginda): World/GEngine/GInstance dogru VA + oy/kanit ozetleri;
+  decoy (Level'siz World) oylamada eleniyor; 4-esit-aday belirsizlik varyanti
+  temiz red; regresyonlar temiz (11 profil, AXML e2e)
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -327,8 +349,9 @@ gomulu sayfasina tasinadi (kaynak: roadmap 2.1 maddesi):
 
 ### 2.2 Orta vade
 - [ ] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
-- [ ] GWorld/GEngine/GInstance icin patternsleuth-tipi sekil dogrulayicilar
-      (REFERENCES 12.3)
+- [x] GWorld/GEngine/GInstance icin patternsleuth-tipi sekil dogrulayicilar
+      (REFERENCES 12.3) - **TAMAMLANDI** (bkz. 1.19: ShapeSpec + oy tabanli
+      kabul, super/outer/slot-window dogrulayicilari, sentez fixture e2e)
 - [ ] CDO (ClassDefaultObject) deger cikarimi -> SDK'ya varsayilan degerler
       (REFERENCES 12.4)
 - [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
