@@ -73,6 +73,8 @@ server.log
 
 # --- Build artifacts ---
 /DumperPro/build_test/
+/DumperPro/build/
+/DumperPro/tests/*.apk
 /DumperPro/bin/
 /DumperPro/DumperPro
 /DumperPro/DumperPro.exe

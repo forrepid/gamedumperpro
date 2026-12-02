@@ -238,6 +238,39 @@ Dogrulama (sentetik + gercek ornekleyiciler):
 - test_classes.dex: 6 string, com/unity ipuclari.
 - test_rtti.exe (python uretici): 2 RTTI sinifi + RSDS PDB okuma.
 
+### 1.17 APK manifest: AXML agac modeli (YENI - TAMAMLANDI)
+
+Yeni modul `src/file/AXml.*` - Android binary XML (AndroidManifest.xml)
+artik **gercek AOSP agac modeliyle** (frameworks/base ResourceTypes.h)
+cozuluyor; artık sadece varlik dogrulamasi degil:
+- Chunk yuruyusu: RES_XML_TYPE (0x0003) + string havuzu (0x0001) +
+  kaynak haritasi (0x0180) + START/END_NAMESPACE + START/END_ELEMENT +
+  CDATA; RES_NULL/ bilinmeyen chunk'lar `size` ile atlanir.
+- String havuzu: UTF-16 (varint, 0x8000 uzatmali) ve UTF-8 (u16len->u8len
+  cift varint) modlari; AOSP string8At sirasi birebir (AOSP kaynagindan
+  dogrulandi), gecersiz indeks -> bos string, crash yok.
+- Agac modeli: explicit stack ile element agaci + namespace kapsam yigini;
+  END_ELEMENT eslesme kontrolu, EOF'ta acik etiket kontrolu -> "dengeli /
+  dengesiz" raporu. Attribut display `prefix:isim` (namespace kapsamina
+  gore) + kaynak haritasindan android resource ID.
+- Res_value gosterimi (AOSP print_complex/TypedValue.complexToFloat
+  birebir; bit duzeni AOSP kaynagindan dogrulandi): REFERENCE/ATTRIBUTE/
+  STRING/FLOAT/DIMENSION (mantissa<<8, radix bits 4-7, birim LOW nibble,
+  RADIX_MULTS 1/2^8..1/2^31; px/dip/sp/pt/in/mm)/FRACTION (0.5 -> "%50")/
+  DYNAMIC_REFERENCE/INT_DEC/INT_HEX/INT_BOOLEAN.
+- Semantik cikarim: paket, versionCode/versionName, min/target/compile
+  SDK, izinler (tekillestirilmis), bilesen sayilari (activity/service/
+  receiver/provider), LAUNCHER activity (intent-filter MAIN+LAUNCHER),
+  application label/debuggable/extractNativeLibs, meta-data listesi.
+- Motor ipucu: paket/bilesen adlarindan Unity/UE (yalniz bos alani doldurur).
+- Guard'lar: 64 MB manifest, 100k string, 4096 ozellik/element, derinlik 64;
+  bozuk manifest analizi durdurmaz (Turkish hata + rapor devam eder).
+- Dogrulama: python uretici `tests/axml_manifest_gen.py` -> UTF-8 + UTF-16
+  havuzlu, tipli degerlerin TAMAMI (dimension/fraction dahil gercek bit
+  duzeniyle), non-ASCII string (u16len!=u8len varint sirasi testi),
+  kaynak haritasi, bozuk/truncated APK varyantlari; 4 APK uzerinden
+  CLI e2e: alanlar eslesiyor, bozuk dosyada "cozumlenemedi" + exit 0.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -253,8 +286,8 @@ Dogrulama (sentetik + gercek ornekleyiciler):
       Il2CppType tablosu + CodeRegistration/MetadataRegistration taramasi
       (metod native adresleri, tam dump.cs) - Il2CppDumper'in ikinci yari
       - **TAMAMLANDI** (bkz. 1.13)
-- [ ] AXML manifest cozumlemesini gercek AOSP agac modeliyle genisletmek
-      (su an guvenli fallback + temel alanlar)
+- [x] AXML manifest cozumlemesi gercek AOSP agac modeliyle (chunk yuruyusu +
+      string havuzu + agac + Res_value) - **TAMAMLANDI** (bkz. 1.17)
 - [ ] Dummy DLL uretimi (Il2CppDumper hizasi; yonlendirilebilir C#
       assembly yazici gerektirir - orta vadeye tasindi)
 - [ ] metadataUsages string->adres baglamasi (yalnizca metadata v<27

@@ -18,6 +18,7 @@
 #include "file/StaticAnalyzer.h"
 #include "file/ZipReader.h"
 #include "file/OatVdex.h"
+#include "file/AXml.h"
 #include "file/MachO.h"
 #include "core/PEFile.h"
 #include "utils/StrUtil.h"
@@ -171,6 +172,41 @@ void SecurityHintsFromImports(const std::vector<PEImportDll>& imps, const std::v
     if (has("libiomp") || has("tbb")) out.push_back("Intel/Threading runtime");
 }
 
+// --- AXML manifest motor ipucu (roadmap 2.1) ---------------------------
+// paket + bilesen (activity/service/...) adlarindan motor tahmini; mevcut
+// tespitleri EZMEZ, yalnizca rep.engine bos iken kullanilir.
+std::string ManifestEngineHint(const AXmlDocument& doc) {
+    auto Scan = [](const std::string& s) -> std::string {
+        const std::string low = str::Lower(s);
+        if (low.find("unity3d") != std::string::npos ||
+            low.find("unityplayer") != std::string::npos)
+            return "Unity (manifest)";
+        if (low.find("epicgames.ue") != std::string::npos ||
+            low.find("unreal") != std::string::npos)
+            return "UE (manifest)";
+        return "";
+    };
+    if (doc.root) {
+        if (const AXmlAttribute* a = doc.Attr(*doc.root, "package")) {
+            std::string h = Scan(a->rawValue.empty() ? a->typedDisplay : a->rawValue);
+            if (!h.empty()) return h;
+        }
+    }
+    static const char* kCompTags[] = { "activity", "activity-alias", "service",
+                                       "receiver", "provider" };
+    for (const char* tag : kCompTags) {
+        std::vector<const AXmlElement*> comps;
+        doc.FindAll(tag, comps);
+        for (const AXmlElement* e : comps) {
+            const AXmlAttribute* a = doc.Attr(*e, "name");
+            if (!a) continue;
+            std::string h = Scan(a->rawValue.empty() ? a->typedDisplay : a->rawValue);
+            if (!h.empty()) return h;
+        }
+    }
+    return "";
+}
+
 // --- APK ---------------------------------------------------------------
 void AnalyzeApk(const u8* d, size_t sz, ZipReader& zip, StaticReport& rep,
                 std::vector<std::string>& L, std::string& errors) {
@@ -219,6 +255,34 @@ void AnalyzeApk(const u8* d, size_t sz, ZipReader& zip, StaticReport& rep,
     std::string abiLine;
     for (const auto& a : abis) { if (!abiLine.empty()) abiLine += ", "; abiLine += a; }
     L.push_back("ABI'ler         : " + (abiLine.empty() ? "-" : abiLine));
+
+    // ---- AXML manifest agac modeli (roadmap 2.1: gercek AOSP AXML parse) ----
+    {
+        const ZipEntry* mfEntry = zip.EntryByName("AndroidManifest.xml");
+        if (mfEntry) {
+            std::vector<u8> mf;
+            if (!zip.Extract(*mfEntry, mf)) {
+                errors += "! AndroidManifest.xml acilamadi: " + zip.LastError() + "\n";
+                L.push_back("Manifest        : cozumlenemedi (ZIP cikarma hatasi)");
+            } else {
+                AXmlDocument mfDoc;
+                if (AXml::Parse(mf.data(), mf.size(), mfDoc)) {
+                    L.push_back(AXml::BuildReport(mfDoc));
+                    // motor ipucu: yalnizca rep.engine hala bos ise (ezmez)
+                    if (rep.engine.empty()) {
+                        const std::string hint = ManifestEngineHint(mfDoc);
+                        if (!hint.empty()) rep.engine = hint;
+                    }
+                } else {
+                    errors += "! AXML manifest parse: " + mfDoc.lastError + "\n";
+                    std::string reason = mfDoc.lastError;
+                    if (reason.size() > 60) reason = reason.substr(0, 57) + "...";
+                    L.push_back("Manifest        : cozumlenemedi (" + reason + ")");
+                }
+            }
+            L.push_back("");
+        }
+    }
 
     if (!pakFiles.empty()) {
         Sub(L, "UE .pak dosyalari (" + std::to_string(pakCount) + ")");

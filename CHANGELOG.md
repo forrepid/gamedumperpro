@@ -2,6 +2,47 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.3] — 2026-11-22
+
+### Eklendi — APK manifest: gerçek AOSP ağaç modeliyle AXML çözümleme (motor)
+
+**Neden:** `AnalyzeApk` AndroidManifest.xml'i yalnızca APK varlık doğrulaması için
+kullanıyordu ("güvenli fallback"); paket adı, sürüm, SDK düzeyi, izinler, başlatıcı
+activity ve meta-data raporda hiç yoktu — Android oyunlarında manifest, motor ve
+paket parmak izi için birincil kaynak.
+
+**Yeni modül (`src/file/AXml.*` — `dumper::AXml`):**
+- AOSP `frameworks/base ResourceTypes.h` ağaç modeli birebir: RES_XML_TYPE chunk
+  yürüyüşü, string havuzu (UTF-16 varint + UTF-8 `u16len→u8len` çift varint —
+  AOSP `string8At` sırası kaynak koddan doğrulandı), kaynak haritası (0x0180 →
+  attribute resource ID), START/END_NAMESPACE kapsam yığını, START/END_ELEMENT
+  ağaç yığını (esleşme + EOF dengesi kontrolü), CDATA, RES_NULL/ bilinmeyen
+  chunk'ların `size` ile atlanması
+- Res_value gösterimi AOSP `print_complex`/`TypedValue.complexToFloat` birebir:
+  DIMENSION (mantissa<<8, radix bits 4-7, birim LOW nibble, RADIX_MULTS
+  1/2^8..1/2^31), FRACTION (0.5 → "%50"), FLOAT/REFERENCE/ATTRIBUTE/STRING/
+  INT_DEC/INT_HEX/INT_BOOLEAN/DYNAMIC_REFERENCE; ham string varsa öncelikli
+- Semantik çıkarım: paket, versionCode/versionName, min/target/compile SDK,
+  izinler (tekilleştirilmiş), bilesen sayıları, LAUNCHER activity
+  (intent-filter MAIN+LAUNCHER), application label/debuggable/extractNativeLibs,
+  meta-data listesi; paket/bileşen adlarından Unity/UE motor ipucu (yalnız boş
+  alanı doldurur)
+- Guard'lar: 64 MB manifest, 100k string, 4096 özellik/element, derinlik 64;
+  bozuk manifest tüm analizi durdurmaz (Türkçe hata satırı + rapor devam eder)
+
+**Entegrasyon (`StaticAnalyzer.cpp`):** "APK MANIFEST (AXML agac modeli)" bölümü
+APK bilgilerinin arkasına eklenir; parse başarısızlığında `! AXML manifest parse:`
+uyarısı yazılır, çıkış kodu değişmez.
+
+**Doğrulama:** Python üretici `DumperPro/tests/axml_manifest_gen.py` (UTF-8 +
+UTF-16 havuz, gerçek bit düzeniyle dimension/fraction, non-ASCII string —
+u16len≠u8len varint sırası testi, kaynak haritası, bozuk/truncated varyantlar)
+→ 4 sentetik APK üzerinde CLI e2e: tüm alanlar beklentiyle esleşiyor, bozuk
+manifest "cozumlenemedi" uyarısı + exit 0; g++ -std=c++20 derleme 0 yeni uyarı.
+İlk turda yakalanan gerçek hata: DIMENSION/FRACTION bit düzeni yanlıştır
+(AOSP'ye göre unit LOW nibble + radix bits 4-7 + çarpanlar 1/2^8..1/2^31;
+kaynak koddan düzeltildi ve üretici ile çift yönlü doğrulandı).
+
 ## [0.5.2] — 2026-11-21
 
 ### Eklendi — Canlı proses seçimi + canlı oyun verisi çıkarma (motor + serve + web)
