@@ -158,10 +158,10 @@ bool Config::FindProfile(const std::string& gameName, GameProfile& out) const {
 std::vector<GameProfile> Config::Builtins() {
     std::vector<GameProfile> out;
     const char* names[] = {"UE4.20", "UE4.24", "UE4.25", "UE4.27", "UE5.0", "UE5.1", "UE5.2",
-                           "UE5.3", "UE5.4", "UE5.5"};
+                           "UE5.3", "UE5.4", "UE5.5", "UE5.6"};
     const UEVersion vers[] = {{4, 20}, {4, 24}, {4, 25}, {4, 27}, {5, 0}, {5, 1}, {5, 2},
-                              {5, 3}, {5, 4}, {5, 5}};
-    // UE5.4/UE5.5 reuse the UE5.3 FUObjectArray/FNamePool layout in our model;
+                              {5, 3}, {5, 4}, {5, 5}, {5, 6}};
+    // UE5.4/5.5/5.6 reuse the UE5.3 FUObjectArray/FNamePool layout in our model;
     // engine changes in those releases may shift individual struct offsets, so
     // a profile may need OffsetProbe confirmation or games.ini overrides.
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {

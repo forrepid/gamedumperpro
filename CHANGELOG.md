@@ -2,6 +2,24 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.5] — 2026-11-22
+
+### Eklendi — UE sürüm tablosu 5.4+ (yalnızca veri ekleme)
+
+**Neden:** roadmap 2.2 maddesi; derleme içinde Builtins tablosunda UE5.4/5.5 satırları
+zaten vardı (ilk sürümden beri) ama README/banner'lar "8 profil / UE5 5.0-5.3" diyordu ve
+UE5.6 satırı yoktu.
+
+- `Config::Builtins` tablosuna **UE5.6** eklendi (UE5.3 FUObjectArray/FNamePool modelini
+  paylaşır; OffsetProbe çalışma-zamanı doğrulaması + games.ini override hattı aynı)
+- README sürüm aralıkları 5.0-5.6'ya güncellendi (TR + EN özet, profil sayısı 11,
+  motor düzeni tablosu satırı); `--list-profiles` çıktısı 11 profili listeliyor
+- CAPABILITIES 1.4'e UE5.4+ profil notu; roadmap checkbox'ı işaretlendi
+- Mimari değişiklik yok: sürüm tespiti marker-tabanlı ("++UE5+Release-5.6.x" otomatik
+  parse edilir), layout varsayımları probe ile doğrulanmaya devam eder
+
+**Doğrulama:** derleme temiz; `--list-profiles` → UE4.20…UE5.6 (11 profil).
+
 ## [0.5.4] — 2026-11-22
 
 ### Eklendi — Hex Düzenleyici: tarayıcı tabanlı GUI (`--serve` entegrasyonu)

@@ -45,6 +45,9 @@ ayrintili listeler. Lisans/etik sinirlari icin README DISCLAIMER'a bakiniz.
 - Eski TNameEntryArray (4.20-4.22) geri donusumu
 - Nesne dizisi oto-algila: UE5 chunk 65536, UE4 stride 0x18/chunk 0x2800
   adaylari; katilim oylamasi ile secim
+- Built-in profil tablosu UE5.4/5.5/5.6 satirlarini icerir (0.5.5); bu
+  surumler FUObjectArray/FNamePool duzenini UE5.3 modeliyle paylasir,
+  OffsetProbe dogrulamasi + games.ini override hattıyla desteklenir
 
 ### 1.5 UX (Modul 5)
 - Ilerleme cubuklari: `[####....] 45.2% | ETA 12s` (`src/utils/Progress.cpp`)
@@ -331,8 +334,10 @@ gomulu sayfasina tasinadi (kaynak: roadmap 2.1 maddesi):
 - [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
 - [ ] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
       (REFERENCES 12.5)
-- [ ] UE surum tablosunu 5.4+ icin genisletmek (yalnizca veri ekleme,
-      mimari degismez)
+- [x] UE surum tablosunu 5.4+ icin genisletmek (yalnizca veri ekleme)
+      - **TAMAMLANDI** (bkz. 1.4: Builtins tablosunda UE5.4/5.5/5.6 satirlari,
+      README surum araliklari 5.0-5.6'ya guncellendi; UE5.4+ satirlari UE5.3
+      modelini paylasir, probe + games.ini override ile dogrulanir)
 
 ### 2.3 Uzun vade
 - [ ] Kapali FName havuzlari icin sifir cozme/anahtardan cozme arastirmasi

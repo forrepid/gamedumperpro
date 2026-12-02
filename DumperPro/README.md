@@ -7,7 +7,7 @@
 
 ## Türkçe Özet
 
-DumperPro, çalışan bir Unreal Engine sürecinden (UE4 4.20-4.27, UE5 5.0-5.3) veya diskteki bir PE
+DumperPro, çalışan bir Unreal Engine sürecinden (UE4 4.20-4.27, UE5 5.0-5.6) veya diskteki bir PE
 dosyasından motor verilerini çıkarır: GNames ve GObjects'i otomatik bulur; isim ve nesne listeleri,
 offset raporları, imzalar (signature) ve tam bir C++ SDK üretir (sınıf hiyerarşileri, struct ve
 enum'lar, fonksiyon imzaları, üye offset'leri; padding ve bitfield desteğiyle). İmza taraması,
@@ -28,7 +28,7 @@ araştırmaları için tasarlanmıştır; çok oyunculu oyunlarda veya hile ama�
 ## What is DumperPro?
 
 DumperPro is a Windows tool that extracts Unreal Engine data from a **live process** (UE4
-4.20-4.27, UE5 5.0-5.3) or from a **PE file** on disk and generates a full C++ SDK:
+4.20-4.27, UE5 5.0-5.6) or from a **PE file** on disk and generates a full C++ SDK:
 
 - class hierarchies (inheritance chains preserved per package)
 - structs and enums
@@ -65,7 +65,7 @@ matching editor build.
 
 ### Configuration
 - Everything lives in `games.ini` (offsets, addresses, patterns, fingerprints, probe/tuning keys).
-- 8 built-in profiles: UE4.20, UE4.24, UE4.25, UE4.27, UE5.0, UE5.1, UE5.2, UE5.3.
+- 11 built-in profiles: UE4.20, UE4.24, UE4.25, UE4.27, UE5.0, UE5.1, UE5.2, UE5.3, UE5.4, UE5.5, UE5.6.
 - Auto UE version detection from embedded engine strings (`++UE4+Release-4.27` style).
 - Game sections are matched by name prefix against the target image
   (`Game-Win64-Shipping.exe` -> `[Game]`), so one config file serves many builds.
@@ -181,7 +181,7 @@ matching editor build.
 | UE4 | 4.20 - 4.22 | UProperty (legacy chain) | legacy TNameEntryArray | chunked / flat, chunk 10240 |
 | UE4 | 4.23 - 4.24 | UProperty (legacy chain) | FNamePool | chunked / flat, chunk 10240 |
 | UE4 | 4.25 - 4.27 | FField / FProperty | FNamePool | chunked / flat, chunk 10240 |
-| UE5 | 5.0 - 5.3 | FField / FProperty | FNamePool | chunked, chunk 65536 |
+| UE5 | 5.0 - 5.6 | FField / FProperty | FNamePool | chunked, chunk 65536 |
 
 ## Building (Windows)
 
