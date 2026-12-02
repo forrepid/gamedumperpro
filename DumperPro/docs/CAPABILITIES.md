@@ -290,8 +290,10 @@ cozuluyor; artık sadece varlik dogrulamasi degil:
       string havuzu + agac + Res_value) - **TAMAMLANDI** (bkz. 1.17)
 - [ ] Dummy DLL uretimi (Il2CppDumper hizasi; yonlendirilebilir C#
       assembly yazici gerektirir - orta vadeye tasindi)
-- [ ] metadataUsages string->adres baglamasi (yalnizca metadata v<27
-      hedeflerinde gereklidir; v27+ bu mekanizmayi kaldirdi)
+- [x] metadataUsages string->adres baglamasi (slot cell VA + literal degerleri)
+      - **TAMAMLANDI** (kod ilk surumden beri tam: metadata list/pair decode v19..
+      24.5, 6 usage tipi cozumu, il2cpp_usages.txt + script.json ScriptMetadata;
+      bu turde dogrulandi, checkbox guncellendi)
 - [ ] Hex modu icin tarayici tabanli GUI (--serve entegrasyonu; mevcut
       --hex CLI tam calisir durumda)
 
