@@ -271,6 +271,30 @@ cozuluyor; artık sadece varlik dogrulamasi degil:
   kaynak haritasi, bozuk/truncated APK varyantlari; 4 APK uzerinden
   CLI e2e: alanlar eslesiyor, bozuk dosyada "cozumlenemedi" + exit 0.
 
+### 1.18 Hex Duzenleyici: tarayici tabanli GUI (--serve entegrasyonu - YENI - TAMAMLANDI)
+
+`--hex` CLI zaten tam calisir durumdaydi; bu turde ayni yetenekler `--serve`
+gomulu sayfasina tasinadi (kaynak: roadmap 2.1 maddesi):
+- Yeni REST endpoint'leri (HttpServer): POST /api/hex/open (dosya YADA canli
+  pid+module), GET /api/hex/view (hexdump satirlari), GET /api/hex/search
+  (aob/text/text16/f32/i32 - HexTool::ParseQuery semantigi aynen),
+  POST /api/hex/patch, POST /api/hex/save, POST /api/hex/close
+- Tek mutex-korumali oturum; dosya oturumunda yamalar yalnizca bellekte,
+  kaynak dosya asla degismez (Kaydet ile yamali kopya); yol guvenligi:
+  `..` reddi, klasor reddi, 256 MB dosya capi, 4096 bayt yama capi, 64 satir
+  gorunum capi, 200 hit capi
+- Canli (Windows): open cagrisinda acik "write":true olmadan yama 403;
+  apply:true + write:true ikisi birlikte istenir; Linux'ta canli yollar
+  /api/dump ile ayni sekilde zarif 400 doner (derleme #ifdef _WIN32)
+- Gomulu sayfaya "Hex Duzenleyici" bolumu: dosya/canli acma, monospace
+  hex tablosu, arama (hit'e tiklayinca gorunum adresi gider), yama,
+  kaydet, oturum kapat; hatasiz fetch/try-catch, harici bagimlilik yok
+- Dogrulama (Linux e2e): sentetik 1 MB dosyada ac/goruntule/ara/yama/kaydet
+  akisi; yamali kopya yalnizca 3 bayt farkli, kaynak dosya md5 dogrulandi
+  degismedi; gecersiz adres/hex/yol/klasor 400'leri; canli acma Linux'ta
+  zarif 400; /health, ana sayfa, /api/processes, /api/dump regresyonlari
+  temiz; HttpServer.cpp -Wall -Wextra tekil denetim 0 yeni uyari
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -294,8 +318,9 @@ cozuluyor; artık sadece varlik dogrulamasi degil:
       - **TAMAMLANDI** (kod ilk surumden beri tam: metadata list/pair decode v19..
       24.5, 6 usage tipi cozumu, il2cpp_usages.txt + script.json ScriptMetadata;
       bu turde dogrulandi, checkbox guncellendi)
-- [ ] Hex modu icin tarayici tabanli GUI (--serve entegrasyonu; mevcut
-      --hex CLI tam calisir durumda)
+- [x] Hex modu icin tarayici tabanli GUI (--serve entegrasyonu)
+      - **TAMAMLANDI** (bkz. 1.18: /api/hex/* endpoint'leri + gomulu sayfa
+      "Hex Duzenleyici" bolumu; CLI --hex tam yetenegini koruyor)
 
 ### 2.2 Orta vade
 - [ ] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)

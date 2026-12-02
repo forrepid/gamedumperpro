@@ -10,6 +10,15 @@
 //   POST /upload  -> multipart/form-data (field "file") ya da raw octet-stream
 //                    -> StaticAnalyzer -> HTML rapor + TXT/JSON kaydi
 //
+// Hex Duzenleyici (roadmap 2.1) - TEK aktif oturum (dosya | canli[Windows]):
+//   POST /api/hex/open   {"path":"..."} | {"pid":N,"module":"...","write":bool}
+//   GET  /api/hex/view   ?addr=0x1000&rows=16  -> JSON hex+ascii satirlari
+//   GET  /api/hex/search ?q=text:...&limit=50  -> ParseQuery semantigi
+//   POST /api/hex/patch  {"addr":"0x..","bytes":"90 E9 CC","apply":bool}
+//   POST /api/hex/save   {"path":"..."} yamali kopya (yalnizca dosya modu)
+//   POST /api/hex/close  oturumu kapat
+//   Canli mod yalnizca Windows derlemelerinde calisir; digerlerinde 400.
+//
 // Eszamanlilik (roadmap 2.1): baglanti basina ayri thread; analiz ayni anda
 // en fazla 4 istemci icin kosar, fazlasi kisaca siraya girer (bounded pool).
 // ONEMLI NOT: sunucu yalnizca 127.0.0.1'e baglanir (harici erisim yok).
@@ -18,7 +27,8 @@
 #include "net/HttpServer.h"
 #include "file/StaticAnalyzer.h"
 #include "il2cpp/Il2CppDummyDll.h"
-#include "core/MemoryReader.h"   // ListLiveProcesses (canli hedefler, 0.5.2)
+#include "core/MemoryReader.h"   // ListLiveProcesses + CreateProcessReader (canli)
+#include "hex/HexTool.h"         // hex oturumu (roadmap 2.1 Hex Duzenleyici)
 #include "utils/StrUtil.h"
 
 #include <cstring>
@@ -269,6 +279,120 @@ void SendHtml(SocketT s, const std::string& body) {
     SendResponse(s, "200 OK", "text/html; charset=utf-8", body);
 }
 
+// ---------------------------------------------------------------------------
+// Hex Duzenleyici (roadmap 2.1) yardimcilari
+// ---------------------------------------------------------------------------
+constexpr u64   kHexMaxFile   = 256ull * 1024 * 1024; // dosya oturumu boyut limiti
+constexpr size_t kHexMaxPatch = 4096;                  // tek yama bayt siniri
+constexpr size_t kHexMaxRows  = 64;                    // /api/hex/view satir limiti
+constexpr size_t kHexMaxHits  = 200;                   // /api/hex/search istek limiti
+constexpr size_t kHexScanCap  = 4096;                  // analiz tarama capi (HexTool varsayilani)
+
+const char* kHexNoSession = "hex oturumu acik degil; once /api/hex/open";
+
+// tum hex hatalari icin ortak bicim: {"ok":false,"error":"<Turkce mesaj>"}
+void SendJsonError(SocketT s, const std::string& status, const std::string& msg) {
+    SendResponse(s, status, "application/json; charset=utf-8",
+                 "{\"ok\":false,\"error\":\"" + JsonEscape(msg) + "\"}");
+}
+
+int HexNibbleLocal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// sorgu dizesindeki %XX kacislari acar; '+' da bosa cevrilir (standart form
+// kodlamasi - curl --data-urlencode uyumlulugu). Sayfa JS'imiz encodeURIComponent
+// kullanir: '+' karakteri %2B olarak gelir, burada dokunulmaz.
+std::string UrlDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        if (in[i] == '+' ) { out += ' '; continue; }
+        if (in[i] == '%' && i + 2 < in.size() && isxdigit((u8)in[i + 1]) && isxdigit((u8)in[i + 2])) {
+            out += (char)((HexNibbleLocal(in[i + 1]) << 4) | HexNibbleLocal(in[i + 2]));
+            i += 2;
+        } else {
+            out += in[i];
+        }
+    }
+    return out;
+}
+
+// "addr=0x1000&rows=16" bicimindeki sorgudan parametre okur
+std::string QueryParam(const std::string& query, const char* key) {
+    for (const std::string& part : str::Split(query, '&')) {
+        const size_t eq = part.find('=');
+        const std::string k = (eq == std::string::npos) ? part : part.substr(0, eq);
+        if (k == key) return UrlDecode(eq == std::string::npos ? "" : part.substr(eq + 1));
+    }
+    return "";
+}
+
+// siki yama bayt ayristirici: "90 E9 CC" | "90E9CC" | "90,E9,CC" -> baytlar.
+// HexTool::ParseQuery'nin aksine YALNIZCA hex ciftleri kabul eder (text:/joker
+// onekleri yamada anlamsizdir ve joker bayt yazilamaz).
+bool ParseHexPairs(const std::string& in, std::vector<u8>& out, std::string& err) {
+    out.clear();
+    std::string t;
+    for (char c : in) if (c != ' ' && c != '\t' && c != ',') t += c;
+    if (t.empty()) { err = "bos yama"; return false; }
+    if (t.size() % 2 != 0) { err = "tek haneli son bayt (hex ciftleri gerekli)"; return false; }
+    for (size_t i = 0; i + 1 < t.size(); i += 2) {
+        const int hi = HexNibbleLocal(t[i]);
+        const int lo = HexNibbleLocal(t[i + 1]);
+        if (hi < 0 || lo < 0) {
+            err = std::string("gecersiz hex byte: ") + t[i] + t[i + 1];
+            return false;
+        }
+        out.push_back((u8)((hi << 4) | lo));
+    }
+    if (out.size() > kHexMaxPatch) {
+        err = "yama cok buyuk (tek yama en fazla " + std::to_string(kHexMaxPatch) + " bayt)";
+        return false;
+    }
+    return true;
+}
+
+// HexTool::RenderHex satirini JSON alanlarina ayristirir (render yeniden
+// kullanilir, yeniden uygulanmaz). Satir bicimi:
+//   "0000012340  44 55 ...  |ascii|"
+bool ParseHexDumpLine(const std::string& line, std::string& va, std::string& hex,
+                      std::string& ascii) {
+    if (line.size() < 15) return false;
+    va = "0x" + line.substr(0, 12);
+    const size_t p1 = line.find('|', 14);
+    if (p1 == std::string::npos) return false;
+    const size_t p2 = line.rfind('|');
+    if (p2 <= p1) return false;
+    hex.clear();
+    size_t i = 14;
+    while (i < p1) {
+        while (i < p1 && line[i] == ' ') i++;
+        size_t j = i;
+        while (j < p1 && line[j] != ' ') j++;
+        if (j > i) {
+            if (!hex.empty()) hex += ' ';
+            hex += line.substr(i, j - i);
+        }
+        i = j;
+    }
+    if (hex.empty()) return false;
+    ascii = line.substr(p1 + 1, p2 - p1 - 1);
+    return true;
+}
+
+// arama isabetleri icin tek satirlik ascii onizleme (RenderHex 1 satir)
+std::string HexHitPreview(const HexTool& hx, u64 offset) {
+    const std::string dump = hx.RenderHex(offset, 1);
+    const size_t nl = dump.find('\n');
+    std::string va, hex, ascii;
+    if (ParseHexDumpLine(dump.substr(0, nl), va, hex, ascii)) return ascii;
+    return "";
+}
+
 const char* kUploadPage = R"HTML(<!doctype html>
 <html lang="tr">
 <head>
@@ -307,6 +431,22 @@ td{padding:5px 10px;border-bottom:1px solid #141c19;color:#d4d4d8;white-space:no
 tr.hint td{color:#a7f3d0}
 td button.dump{padding:3px 12px;font-size:11px}
 #pst{font-size:12px;color:#9ca3af;margin:10px 0;min-height:16px}
+section#hexs{margin-top:30px;border-top:1px solid #1f2937;padding-top:20px}
+section#hexs h2{font-size:15px;color:#34d399;margin:0 0 4px}
+#hexsub{margin:0 0 12px;color:#6b7280;font-size:12px}
+.hexrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+input[type=text]{background:#0d1512;border:1px solid #1f4037;color:#d4d4d8;font-family:inherit;font-size:12px;padding:7px 10px;border-radius:8px}
+#hxwrap{max-height:340px;overflow:auto;border:1px solid #1f2937;border-radius:10px;background:#0d1512}
+#hextab td{padding:4px 10px;font-size:12px;white-space:pre}
+#hextab td.va{color:#6b7280}
+#hextab td.hx{color:#a7f3d0}
+#hextab td.as{color:#d4d4d8}
+#hextab tr.hit{cursor:pointer}
+#hextab tr.hit:hover{background:#14342a}
+#hxst{font-size:12px;color:#9ca3af;margin:10px 0;min-height:16px}
+#hxinfo{font-size:11px;color:#6b7280}
+#hxpatchwarn{font-size:11px;color:#fbbf24}
+label.chk{font-size:12px;color:#9ca3af;display:flex;gap:5px;align-items:center;cursor:pointer}
 footer{border-top:1px solid #1f2937;padding:12px 24px;color:#4b5563;font-size:11px;text-align:center}
 </style>
 </head>
@@ -340,6 +480,41 @@ footer{border-top:1px solid #1f2937;padding:12px 24px;color:#4b5563;font-size:11
     </div>
     <div id="pst"></div>
     <pre id="pout"></pre>
+  </section>
+  <section id="hexs">
+    <h2>Hex Duzenleyici</h2>
+    <p id="hexsub">acik dosya veya canli (Windows) bolge uzerinde hex goruntuleme + arama + yama - tek oturum; yamalar oturum belleginde kalir, diske Kaydet ile yazilir</p>
+    <div class="hexrow">
+      <input id="hxfile" type="text" size="36" placeholder="dosya yolu (orn: /tmp/oyun.bin)">
+      <button id="hxopenf">Dosya Ac</button>
+      <span id="hxinfo">oturum yok</span>
+    </div>
+    <div class="hexrow">
+      <input id="hxpid" type="text" size="8" placeholder="pid">
+      <input id="hxmod" type="text" size="26" placeholder="modul (opsiyonel; orn: GameAssembly.dll)">
+      <label class="chk"><input id="hxwrite" type="checkbox"> yazma izni (write:true)</label>
+      <button id="hxopenl">Canli Ac (Windows)</button>
+    </div>
+    <div class="hexrow">
+      <input id="hxaddr" type="text" size="14" placeholder="adres (0x1000)">
+      <input id="hxrows" type="text" size="4" value="16" title="satir sayisi (1-64)">
+      <button id="hxview">Goruntule</button>
+      <input id="hxq" type="text" size="32" placeholder="arama (text:selam / 48 8B 05 ?? / f32:3.14)">
+      <button id="hxsearch">Ara</button>
+    </div>
+    <div class="hexrow">
+      <input id="hxpatchaddr" type="text" size="14" placeholder="yama adresi (0x1000)">
+      <input id="hxpatchbytes" type="text" size="26" placeholder="yeni baytlar (90 E9 CC)">
+      <button id="hxpatch">Yamala</button>
+      <span id="hxpatchwarn">yamalar yalnizca oturum belleginde; diske yazmak icin Kaydet</span>
+    </div>
+    <div id="hxwrap"><table id="hextab"><tbody></tbody></table></div>
+    <div id="hxst"></div>
+    <div class="hexrow">
+      <input id="hxsavepath" type="text" size="36" placeholder="yamali kopya hedefi (orn: /tmp/yamali.bin)">
+      <button id="hxsave">Kaydet</button>
+      <button id="hxclose">Oturumu Kapat</button>
+    </div>
   </section>
 </main>
 <footer>yalnizca yerel analiz - raporlar DumperPro_Out/serve/ altina kaydedilir</footer>
@@ -413,6 +588,111 @@ async function dumpPid(pid,name,btn){
 }
 document.getElementById('prefresh').onclick=()=>refreshProcs(false);
 document.getElementById('pdeep').onclick=()=>refreshProcs(true);
+
+/* ---- Hex Duzenleyici (roadmap 2.1) ---- */
+const hx$=id=>document.getElementById(id);
+const hxf=hx$('hxfile'),hxp=hx$('hxpid'),hxm=hx$('hxmod'),hxw=hx$('hxwrite'),
+      hxa=hx$('hxaddr'),hxr=hx$('hxrows'),hxq=hx$('hxq'),
+      hpa=hx$('hxpatchaddr'),hpb=hx$('hxpatchbytes'),hsp=hx$('hxsavepath'),
+      hxst=hx$('hxst'),hxinfo=hx$('hxinfo'),
+      hxtab=document.querySelector('#hextab tbody');
+let hexKind=null;
+function hxClear(){hxtab.innerHTML='';}
+function hxErr(e){hxst.textContent='Hata: '+e;hxst.style.color='#f87171';}
+function hxMsg(t){hxst.textContent=t;hxst.style.color='#9ca3af';}
+async function hxOpen(kind){
+  hxst.textContent=kind==='file'?'Dosya aciliyor...':'Canli oturum aciliyor... (Windows)';
+  const body=kind==='file'
+    ?{path:hxf.value.trim()}
+    :{pid:parseInt(hxp.value.trim(),10)||0,module:hxm.value.trim(),write:hxw.checked};
+  try{
+    const r=await fetch('/api/hex/open',{method:'POST',headers:{'Content-Type':'application/json'},
+                                         body:JSON.stringify(body)});
+    const j=await r.json();
+    if(!j.ok){hxErr(j.error||('HTTP '+r.status));return;}
+    hexKind=j.kind;
+    hxinfo.textContent='oturum: '+j.kind+'  base='+j.base+'  boyut='+j.size+
+                       (j.pid?('  pid='+j.pid):'')+(j.module?('  '+j.module):'');
+    hxMsg('oturum acildi ('+j.kind+', base '+j.base+', '+j.size+' bayt)');
+    hxa.value=j.base;
+  }catch(err){hxErr(err);}
+}
+async function hxView(){
+  hxMsg('goruntuleme aliniyor...');
+  try{
+    const r=await fetch('/api/hex/view?addr='+encodeURIComponent(hxa.value.trim()||'0')+
+                        '&rows='+encodeURIComponent(hxr.value.trim()||'16'));
+    const j=await r.json();
+    if(!j.ok){hxErr(j.error||('HTTP '+r.status));return;}
+    hxClear();
+    j.rows.forEach(row=>{
+      const tr=document.createElement('tr');
+      const c1=document.createElement('td');c1.className='va';c1.textContent=row.va;
+      const c2=document.createElement('td');c2.className='hx';c2.textContent=row.hex;
+      const c3=document.createElement('td');c3.className='as';c3.textContent=row.ascii;
+      tr.appendChild(c1);tr.appendChild(c2);tr.appendChild(c3);
+      hxtab.appendChild(tr);
+    });
+    hxMsg(j.addr+' itibariyla '+j.rows.length+' satir'+(j.truncated?' (oturum sonunda kesildi)':''));
+  }catch(err){hxErr(err);}
+}
+async function hxSearch(){
+  hxMsg('arama yapiliyor...');
+  try{
+    const r=await fetch('/api/hex/search?q='+encodeURIComponent(hxq.value.trim())+'&limit=50');
+    const j=await r.json();
+    if(!j.ok){hxErr(j.error||('HTTP '+r.status));return;}
+    hxClear();
+    j.hits.forEach(h=>{
+      const tr=document.createElement('tr');tr.className='hit';tr.title='bu adrese git';
+      tr.onclick=()=>{hxa.value=h.va;hxView();};
+      const c1=document.createElement('td');c1.className='va';c1.textContent=h.va;
+      const c2=document.createElement('td');c2.className='as';c2.textContent=h.preview;
+      tr.appendChild(c1);tr.appendChild(c2);
+      hxtab.appendChild(tr);
+    });
+    hxMsg(j.total+' eslesme'+(j.truncated?' (ilk 50 gosteriliyor; daha fazlasi var)':''));
+  }catch(err){hxErr(err);}
+}
+async function hxPatch(){
+  hxMsg('yama uygulaniyor...');
+  const body={addr:hpa.value.trim(),bytes:hpb.value.trim()};
+  if(hexKind==='live'&&hxw.checked)body.apply=true;
+  try{
+    const r=await fetch('/api/hex/patch',{method:'POST',headers:{'Content-Type':'application/json'},
+                                         body:JSON.stringify(body)});
+    const j=await r.json();
+    if(!j.ok){hxErr(j.error||('HTTP '+r.status));return;}
+    hxMsg('yama uygulandi: '+j.addr+' ('+j.len+' bayt)');
+    hxa.value=j.addr;hxView();
+  }catch(err){hxErr(err);}
+}
+async function hxSave(){
+  hxMsg('yamali kopya yaziliyor...');
+  try{
+    const r=await fetch('/api/hex/save',{method:'POST',headers:{'Content-Type':'application/json'},
+                                         body:JSON.stringify({path:hsp.value.trim()})});
+    const j=await r.json();
+    if(!j.ok){hxErr(j.error||('HTTP '+r.status));return;}
+    hxMsg('yamali kopya yazildi: '+j.path+' ('+j.bytes+' bayt)');
+  }catch(err){hxErr(err);}
+}
+async function hxClose(){
+  try{
+    const r=await fetch('/api/hex/close',{method:'POST'});
+    const j=await r.json();
+    hexKind=null;hxinfo.textContent='oturum yok';hxClear();
+    hxMsg(j.ok?'oturum kapatildi':(j.error||'oturum kapatilamadi'));
+  }catch(err){hxErr(err);}
+}
+hx$('hxopenf').onclick=()=>hxOpen('file');
+hx$('hxopenl').onclick=()=>hxOpen('live');
+hx$('hxview').onclick=hxView;
+hx$('hxsearch').onclick=hxSearch;
+hx$('hxpatch').onclick=hxPatch;
+hx$('hxsave').onclick=hxSave;
+hx$('hxclose').onclick=hxClose;
+
 window.addEventListener('load',()=>refreshProcs(false));
 </script>
 </body>
@@ -423,6 +703,10 @@ window.addEventListener('load',()=>refreshProcs(false));
 // ---------------------------------------------------------------------------
 HttpServer::HttpServer(u16 port, const fs::path& outDir)
     : port_(port), outDir_(outDir) {}
+
+// unique_ptr<HexTool>/<IMemoryReader> uyeleri bu TU'da tam tiptir (HexTool.h
+// include edildi); yikici burada tanimlanir ki main.cpp incomplete tip gormesin
+HttpServer::~HttpServer() = default;
 
 bool HttpServer::Start() {
     SocketInit();
@@ -593,6 +877,23 @@ void HttpServer::HandleClient(u64 sock) {
     } else if (method == "POST" && path == "/api/dump") {
         // canli dump tetikleme: {"pid":N,"module":"...","noSdk":bool,"metadata":"..."}
         HandleDump((u64)(intptr_t)s, body);
+    } else if (method == "POST" && path == "/api/hex/open") {
+        // hex oturumu ac: {"path":"..."} | {"pid":N,"module":"...","write":bool}
+        HandleHexOpen((u64)(intptr_t)s, body);
+    } else if (method == "GET" && path == "/api/hex/view") {
+        // hex+ascii gorunum: ?addr=0x1000&rows=16
+        HandleHexView((u64)(intptr_t)s, query);
+    } else if (method == "GET" && path == "/api/hex/search") {
+        // ParseQuery semantikli arama: ?q=text:selam&limit=50
+        HandleHexSearch((u64)(intptr_t)s, query);
+    } else if (method == "POST" && path == "/api/hex/patch") {
+        // yama: {"addr":"0x..","bytes":"90 E9 CC","apply":bool}
+        HandleHexPatch((u64)(intptr_t)s, body);
+    } else if (method == "POST" && path == "/api/hex/save") {
+        // yamali kopya (yalnizca dosya oturumu): {"path":"..."}
+        HandleHexSave((u64)(intptr_t)s, body);
+    } else if (method == "POST" && path == "/api/hex/close") {
+        HandleHexClose((u64)(intptr_t)s);
     } else if (method == "POST" && (path == "/upload" || path == "/raw")) {
         std::string ct;
         auto it = hdrs.find("content-type");
@@ -837,6 +1138,437 @@ void HttpServer::HandleDump(u64 sock, const std::vector<u8>& body) {
     js += "}";
     SendResponse(s, "200 OK", "application/json; charset=utf-8", js);
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/hex/open - hex oturumu ac (dosya | canli proses[Windows])
+// Govde: {"path":"..."} veya {"pid":N,"module":"...","write":bool}
+// Tek oturum modeli: yeni acilis eski oturumu kapatir; kalicilik yok.
+// Dosya boyutu kHexMaxFile (256 MiB) ile sinirlidir. Canli mod yalnizca Windows
+// derlemelerinde ProcessReader + HexTool::OpenLive ile acilir; diger
+// derlemelerde /api/dump ile ayni usluple 400 doner.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexOpen(u64 sock, const std::vector<u8>& body) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string bodyStr(reinterpret_cast<const char*>(body.data()), body.size());
+    const std::string path   = str::Trim(ExtractJsonString(bodyStr, "path"));
+    const long pidNum        = ExtractJsonNumber(bodyStr, "pid");
+    const std::string module = str::Trim(ExtractJsonString(bodyStr, "module"));
+    const bool writeReq      = ExtractJsonBool(bodyStr, "write");
+
+    if (!path.empty() && pidNum > 0) {
+        SendJsonError(s, "400 Bad Request", "\"path\" ve \"pid\" ayni anda kullanilamaz");
+        return;
+    }
+    if (path.empty() && pidNum <= 0) {
+        SendJsonError(s, "400 Bad Request",
+                      "\"path\" (dosya) veya \"pid\" (canli, Windows) gerekli");
+        return;
+    }
+
+    // ---- dosya oturumu (tum platformlarda tam destek) ----
+    if (!path.empty()) {
+        std::error_code ec;
+        if (!fs::exists(path, ec) || ec) {
+            SendJsonError(s, "400 Bad Request", "dosya bulunamadi: " + path);
+            return;
+        }
+        const u64 sz = fs::file_size(path, ec);
+        if (ec) {
+            SendJsonError(s, "400 Bad Request", "dosya boyutu okunamadi: " + path);
+            return;
+        }
+        if (sz > kHexMaxFile) {
+            SendJsonError(s, "400 Bad Request",
+                          "dosya hex oturumu icin cok buyuk (" + HumanSize(sz) +
+                          "); limit " + HumanSize(kHexMaxFile));
+            return;
+        }
+        auto hx = HexTool::OpenFile(path);
+        if (!hx || !hx->OK()) {
+            SendJsonError(s, "400 Bad Request",
+                          "hex kaynagi acilamadi: " + (hx ? hx->LastError() : std::string("?")));
+            return;
+        }
+        std::string js;
+        {
+            std::lock_guard<std::mutex> lk(hexMutex_);
+            hex_.tool = std::move(hx);          // onceki oturumu kapatir (tek oturum)
+            hex_.live = false;
+            hex_.writeEnabled = false;
+            hex_.pid = 0;
+            hex_.module = hex_.tool->Label();   // dosya oturumunda modul = dosya adi
+            const std::string label = hex_.module;
+            const u64 base = hex_.tool->BaseAddr();
+            const size_t size = hex_.tool->Size();
+            js = "{\"ok\":true,\"kind\":\"file\",\"base\":\"" + Hex(base) + "\"";
+            js += ",\"size\":" + std::to_string(size);
+            js += ",\"module\":\"" + JsonEscape(label) + "\"";
+            js += "}";
+        }
+        SendResponse(s, "200 OK", "application/json; charset=utf-8", js);
+        return;
+    }
+
+    // ---- canli oturum (yalnizca Windows) ----
+#ifndef _WIN32
+    (void)module;
+    (void)writeReq;
+    SendJsonError(s, "400 Bad Request",
+                  "canli hex yalnizca Windows derlemelerinde kullanilabilir");
+#else
+    if (pidNum > 0x7FFFFFFFl) {
+        SendJsonError(s, "400 Bad Request", "gecersiz pid");
+        return;
+    }
+    auto reader = CreateProcessReader("", (u32)pidNum, false);
+    if (!reader || !reader->IsOK()) {
+        SendJsonError(s, "400 Bad Request",
+                      "proses acilamadi: " + (reader ? reader->LastError() : std::string("?")));
+        return;
+    }
+    const std::vector<ModuleInfo> mods = reader->Modules();
+    if (mods.empty()) {
+        SendJsonError(s, "400 Bad Request",
+                      "hedef prosesde modul bulunamadi (pid " + std::to_string(pidNum) + ")");
+        return;
+    }
+    ModuleInfo mod = mods.front(); // modul verilmediyse ana modul (RunHexMode ile ayni secim)
+    if (!module.empty()) {
+        bool found = false;
+        const std::string want = str::Lower(module);
+        for (const ModuleInfo& m : mods) {
+            if (str::Contains(str::Lower(m.name), want)) { mod = m; found = true; break; }
+        }
+        if (!found) {
+            SendJsonError(s, "400 Bad Request", "modul bulunamadi: " + module);
+            return;
+        }
+    }
+    auto hx = HexTool::OpenLive(*reader, mod);
+    if (!hx || !hx->OK()) {
+        SendJsonError(s, "400 Bad Request",
+                      "hex kaynagi acilamadi: " + (hx ? hx->LastError() : std::string("?")));
+        return;
+    }
+    std::string js;
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        hex_.tool = std::move(hx);              // onceki oturumu kapatir
+        hex_.reader = std::move(reader);        // canli yama (Write) icin canli kalsin
+        hex_.live = true;
+        hex_.writeEnabled = writeReq;           // yalnizca acilista write:true ise yama yazar
+        hex_.pid = (u32)pidNum;
+        hex_.module = mod.name;
+        js = "{\"ok\":true,\"kind\":\"live\",\"base\":\"" + Hex(hex_.tool->BaseAddr()) + "\"";
+        js += ",\"size\":" + std::to_string(hex_.tool->Size());
+        js += ",\"module\":\"" + JsonEscape(hex_.module) + "\"";
+        js += ",\"pid\":" + std::to_string(hex_.pid);
+        js += ",\"write\":"; js += hex_.writeEnabled ? "true" : "false";
+        js += "}";
+    }
+    SendResponse(s, "200 OK", "application/json; charset=utf-8", js);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/hex/view?addr=0x1000&rows=16 - hex+ascii gorunum (JSON satirlari)
+// HexTool::RenderHex ciktisi yeniden kullanilir; addr oturum araliginda olmak
+// zorundadir, satir listesi oturum sonunda kesilir (truncated).
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexView(u64 sock, const std::string& query) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string addrStr = str::Trim(QueryParam(query, "addr"));
+    const std::string rowsStr = str::Trim(QueryParam(query, "rows"));
+
+    u64 addr = 0; // addr verilmezse oturum basi
+    if (!addrStr.empty() && !str::ParseU64(addrStr, addr)) {
+        SendJsonError(s, "400 Bad Request", "gecersiz addr: " + addrStr);
+        return;
+    }
+    int rows = 16;
+    if (!rowsStr.empty()) {
+        rows = std::atoi(rowsStr.c_str());
+        if (rows <= 0) {
+            SendJsonError(s, "400 Bad Request", "gecersiz rows (1.." +
+                          std::to_string(kHexMaxRows) + "): " + rowsStr);
+            return;
+        }
+    }
+    if (rows > (int)kHexMaxRows) rows = (int)kHexMaxRows;
+
+    std::string js, err;
+    std::string status = "200 OK";
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        if (!hex_.tool) {
+            status = "404 Not Found";
+            err = kHexNoSession;
+        } else {
+            HexTool* hx = hex_.tool.get();
+            const u64 base = hx->BaseAddr();
+            const size_t size = hx->Size();
+            if (addr < base || (size_t)(addr - base) >= size) {
+                status = "400 Bad Request";
+                err = "adres oturum araligi disinda (base=" + Hex(base) +
+                      ", boyut=" + std::to_string(size) + " bayt)";
+            } else {
+                const u64 off = addr - base;
+                const u64 want = (u64)rows * 16;
+                const bool truncated = off + want > (u64)size;
+                const std::string dump = hx->RenderHex(off, (size_t)rows);
+                js = "{\"ok\":true,\"addr\":\"" + Hex(addr) + "\",\"rows\":[";
+                bool first = true;
+                size_t start = 0;
+                while (start < dump.size()) {
+                    const size_t end = dump.find('\n', start);
+                    const std::string line = dump.substr(start, end == std::string::npos
+                                                              ? std::string::npos : end - start);
+                    start = (end == std::string::npos) ? dump.size() : end + 1;
+                    std::string va, hexRow, ascii;
+                    if (!ParseHexDumpLine(line, va, hexRow, ascii)) continue;
+                    if (!first) js += ",";
+                    first = false;
+                    js += "{\"va\":\"" + va + "\",\"hex\":\"" + hexRow +
+                          "\",\"ascii\":\"" + JsonEscape(ascii) + "\"}";
+                }
+                js += "],\"truncated\":";
+                js += truncated ? "true" : "false";
+                js += "}";
+            }
+        }
+    }
+    if (!err.empty()) SendJsonError(s, status, err);
+    else SendResponse(s, status, "application/json; charset=utf-8", js);
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/hex/search?q=text:...&limit=50 - HexTool::ParseQuery semantigi
+// (AOB / jokerli AOB / text: / text16: / f32: / i32: / u64: / str: / vec3: ...)
+// total: bulunan eslesme sayisi (kHexScanCap ile sinirli alt sinir),
+// truncated: donen isabet listesi 'limit' ile kesildi mi.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexSearch(u64 sock, const std::string& query) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string q = str::Trim(QueryParam(query, "q"));
+    const std::string limStr = str::Trim(QueryParam(query, "limit"));
+
+    if (q.empty()) {
+        SendJsonError(s, "400 Bad Request",
+                      "\"q\" gerekli (orn: text:selam / 48 8B 05 ?? ?? / f32:3.14 / text16:selam)");
+        return;
+    }
+    size_t limit = 50;
+    if (!limStr.empty()) {
+        limit = (size_t)strtoul(limStr.c_str(), nullptr, 10);
+        if (limit == 0) {
+            SendJsonError(s, "400 Bad Request",
+                          "gecersiz limit (1.." + std::to_string(kHexMaxHits) + "): " + limStr);
+            return;
+        }
+        if (limit > kHexMaxHits) limit = kHexMaxHits;
+    }
+    std::vector<u8> bytes;
+    std::vector<bool> wild;
+    std::string qerr;
+    if (!HexTool::ParseQuery(q, bytes, wild, qerr)) {
+        SendJsonError(s, "400 Bad Request", "sorgu cozulemedi: " + qerr);
+        return;
+    }
+
+    std::string js, err;
+    std::string status = "200 OK";
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        if (!hex_.tool) {
+            status = "404 Not Found";
+            err = kHexNoSession;
+        } else {
+            // toplam eslesmeyi raporlamak icin genis tarama (kHexScanCap);
+            // donen isabet listesi 'limit' ile sinirli kalir
+            std::vector<HexSearchHit> hits = hex_.tool->Search(bytes, wild, kHexScanCap);
+            const size_t total = hits.size();
+            const bool truncated = total > limit;
+            if (truncated) hits.resize(limit);
+            js = "{\"ok\":true,\"hits\":[";
+            bool first = true;
+            for (const HexSearchHit& h : hits) {
+                if (!first) js += ",";
+                first = false;
+                js += "{\"va\":\"" + Hex(h.addr) + "\",\"preview\":\"" +
+                      JsonEscape(HexHitPreview(*hex_.tool, h.offset)) + "\"}";
+            }
+            js += "],\"total\":" + std::to_string(total);
+            js += ",\"truncated\":";
+            js += truncated ? "true" : "false";
+            js += "}";
+        }
+    }
+    if (!err.empty()) SendJsonError(s, status, err);
+    else SendResponse(s, status, "application/json; charset=utf-8", js);
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/hex/patch - {"addr":"0x..","bytes":"90 E9 CC","apply":bool}
+// Dosya oturumu: yama yalnizca oturum bellegine uygulanir (kaynak dosya DISKTE
+// degismez; /api/hex/save ile yamali kopya yazilir).
+// Canli oturum: yama aninda hedef prosese yalnizca body "apply":true ISE ve
+// oturum acilisinde "write":true ISE uygulanir; aksi halde 403.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexPatch(u64 sock, const std::vector<u8>& body) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string bodyStr(reinterpret_cast<const char*>(body.data()), body.size());
+
+    // addr: string ("0x1000") ya da bare sayi (4096) kabul edilir
+    u64 addr = 0;
+    {
+        const std::string addrStr = str::Trim(ExtractJsonString(bodyStr, "addr"));
+        bool okAddr = false;
+        if (!addrStr.empty()) {
+            okAddr = str::ParseU64(addrStr, addr);
+        } else {
+            const std::string pat = "\"addr\"";
+            const size_t k = bodyStr.find(pat);
+            if (k != std::string::npos) {
+                const size_t colon = bodyStr.find(':', k + pat.size());
+                if (colon != std::string::npos) {
+                    const size_t comma = bodyStr.find(',', colon);
+                    const std::string raw = str::Trim(bodyStr.substr(colon + 1,
+                        comma == std::string::npos ? std::string::npos : comma - colon - 1));
+                    okAddr = str::ParseU64(raw, addr);
+                }
+            }
+        }
+        if (!okAddr) {
+            SendJsonError(s, "400 Bad Request", "\"addr\" eksik veya gecersiz");
+            return;
+        }
+    }
+
+    std::vector<u8> patchBytes;
+    std::string perr;
+    if (!ParseHexPairs(ExtractJsonString(bodyStr, "bytes"), patchBytes, perr)) {
+        SendJsonError(s, "400 Bad Request", "yama baytlari gecersiz: " + perr);
+        return;
+    }
+    const bool apply = ExtractJsonBool(bodyStr, "apply");
+
+    std::string js, err;
+    std::string status = "200 OK";
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        if (!hex_.tool) {
+            status = "404 Not Found";
+            err = kHexNoSession;
+        } else {
+            HexTool* hx = hex_.tool.get();
+            const u64 base = hx->BaseAddr();
+            if (addr < base || (size_t)(addr - base) >= hx->Size()) {
+                status = "400 Bad Request";
+                err = "adres oturum araligi disinda (base=" + Hex(base) +
+                      ", boyut=" + std::to_string(hx->Size()) + " bayt)";
+            } else if (hex_.live && apply && !hex_.writeEnabled) {
+                status = "403 Forbidden";
+                err = "yazma kapali; /api/hex/open cagrisinda \"write\":true gerekli";
+            } else if (!hx->Patch(addr - base, patchBytes, perr)) {
+                status = "400 Bad Request";
+                err = "yama reddedildi: " + perr;
+            } else {
+#ifdef _WIN32
+                if (hex_.live && apply) {
+                    // oturum write:true ile acildi; yama buffer'a uygulandi, simdi
+                    // hedef prosese aninda yaz (IMemoryReader::Write)
+                    if (!hex_.reader ||
+                        !hex_.reader->Write(base + (addr - base), patchBytes.data(), patchBytes.size())) {
+                        status = "500 Internal Server Error";
+                        err = "canli yama yazilamadi" +
+                              std::string(hex_.reader ? (": " + hex_.reader->LastError()) : "");
+                    }
+                }
+#endif
+                if (status == "200 OK") {
+                    js = "{\"ok\":true,\"addr\":\"" + Hex(addr) + "\",\"len\":" +
+                         std::to_string(patchBytes.size()) + "}";
+                }
+            }
+        }
+    }
+    if (!err.empty()) SendJsonError(s, status, err);
+    else SendResponse(s, status, "application/json; charset=utf-8", js);
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/hex/save - yamali kopyayi YENI dosyaya yazar (--hex-save semantigi)
+// Yalnizca dosya oturumu; canli oturum 400. Yol kurallari: bos / mevcut klasor
+// ve parent traversal ("..") reddedilir. Kaynak dosya diskte hic degismez.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexSave(u64 sock, const std::vector<u8>& body) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string bodyStr(reinterpret_cast<const char*>(body.data()), body.size());
+    const std::string pathStr = str::Trim(ExtractJsonString(bodyStr, "path"));
+
+    std::string js, err;
+    std::string status = "200 OK";
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        if (!hex_.tool) {
+            status = "404 Not Found";
+            err = kHexNoSession;
+        } else if (hex_.live) {
+            status = "400 Bad Request";
+            err = "canli oturum dosyaya kaydedilemez; yamalar proses bellegine uygulanir (patch apply:true)";
+        } else if (pathStr.empty()) {
+            status = "400 Bad Request";
+            err = "\"path\" gerekli (yamali kopya hedefi)";
+        } else {
+            const fs::path out(pathStr);
+            bool traversal = false;
+            for (const fs::path& part : out) {
+                if (part == "..") { traversal = true; break; }
+            }
+            std::error_code ec;
+            if (traversal) {
+                status = "400 Bad Request";
+                err = "gecersiz kaydetme yolu: '..' iceren yollar reddedilir";
+            } else if (fs::is_directory(out, ec)) {
+                status = "400 Bad Request";
+                err = "hedef bir klasor; dosya adi verin: " + pathStr;
+            } else {
+                std::string serr;
+                if (hex_.tool->SaveToFile(out, serr)) {
+                    js = "{\"ok\":true,\"path\":\"" + JsonEscape(pathStr) +
+                         "\",\"bytes\":" + std::to_string(hex_.tool->Size()) + "}";
+                } else {
+                    status = "400 Bad Request";
+                    err = "kaydetme basarisiz: " + serr;
+                }
+            }
+        }
+    }
+    if (!err.empty()) SendJsonError(s, status, err);
+    else SendResponse(s, status, "application/json; charset=utf-8", js);
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/hex/close - aktif oturumu kapatir (tek oturum; kalicilik yok)
+// ---------------------------------------------------------------------------
+void HttpServer::HandleHexClose(u64 sock) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    std::string js, err;
+    std::string status = "200 OK";
+    {
+        std::lock_guard<std::mutex> lk(hexMutex_);
+        if (!hex_.tool) {
+            status = "404 Not Found";
+            err = kHexNoSession;
+        } else {
+            hex_.tool.reset();     // HexTool burada serbest birakilir (dangling yok)
+            hex_ = HexSession{};   // oturum durumunu sifirla
+            js = "{\"ok\":true}";
+        }
+    }
+    if (!err.empty()) SendJsonError(s, status, err);
+    else SendResponse(s, status, "application/json; charset=utf-8", js);
 }
 
 } // namespace dumper

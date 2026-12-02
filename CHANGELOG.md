@@ -2,6 +2,36 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.4] — 2026-11-22
+
+### Eklendi — Hex Düzenleyici: tarayıcı tabanlı GUI (`--serve` entegrasyonu)
+
+**Neden:** `--hex` CLI tam çalışıyordu ama uzaktan/tarayıcıdan kullanılamıyordu; serve
+modunun gömülü sayfası yalnızca analiz + canlı hedef sunuyordu. Roadmap 2.1'in son
+kısa vade maddesi.
+
+**Serve REST (HttpServer):** `POST /api/hex/open` (dosya YADA canlı pid+module),
+`GET /api/hex/view` (hexdump satırları), `GET /api/hex/search` (aob/text/text16/
+f32/i32 — HexTool::ParseQuery semantiği aynen), `POST /api/hex/patch`,
+`POST /api/hex/save`, `POST /api/hex/close`. Tek mutex-korumalı oturum; hatalar
+`{"ok":false,"error":"<Türkçe>"}` + uygun HTTP kodu (mevcut /api/dump deseni).
+
+**Güvenlik/guard'lar:** dosya oturumunda yamalar yalnızca oturum belleğinde — kaynak
+dosya asla değişmez (Kaydet ile yamalı kopya); `..` yol reddi, klasör reddi; 256 MB
+dosya / 4096 bayt yama / 64 satır / 200 hit sınırları; canlı (Windows) yazma için
+open çağrısında açık `write:true` + patch'te `apply:true` ikisi birlikte zorunlu,
+aksi halde 403; Linux'ta canlı yollar zarif 400 (`#ifdef _WIN32`, /api/dump deseni).
+
+**Gömülü sayfa:** "Hex Düzenleyici" bölümü — dosya/canlı açma, monospace hex
+tablosu, arama (hit'e tıklayınca görünüm adresi gider), yama, kaydet, oturum
+kapat; harici bağımlılık yok, mevcut sayfa deseniyle uyumlu.
+
+**Doğrulama:** Linux e2e — sentetik 1 MB dosyada aç/görüntüle/ara/yama/kaydet akışı;
+yamalı kopya yalnızca 3 bayt farklı (D→X, U→Y, M→Z @0x12340), kaynak dosya md5
+değişmedi; geçersiz adres/hex/yol/klasör → beklenen 400'ler; canlı açma Linux'ta
+zarif 400; /health, ana sayfa, /api/processes, /api/dump regresyonları temiz;
+`--clean-first` rebuild 0 yeni uyarı (HttpServer.cpp tekil -Wall -Wextra denetimi 0).
+
 ## [0.5.3] — 2026-11-22
 
 ### Eklendi — APK manifest: gerçek AOSP ağaç modeliyle AXML çözümleme (motor)
