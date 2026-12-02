@@ -2,6 +2,35 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.7] — 2026-11-22
+
+### Eklendi — CDO değer çıkarımı: SDK'ya varsayılan değerler (ClassDefaultObject scraping)
+
+**Neden:** REFERENCES.md 12.4 — ClassDefaultObject içerikleri kullanılmıyordu;
+varsayılan değerler hem araçlama için anında motor-doğru başlatıcılar hem de güçlü bir
+doğrulama sinyali (yanlış member offset makul olmayan CDO değerleri üretir).
+
+- Yeni modül `src/dump/CdoScraper.*`: GObjects yürüyüşü → UClass filtresi → CDO
+  doğrulaması (kCDOFlag + CDO->Class == UClass; eşleşmeyen "cdo_eslesmedi", yoksa
+  "cdo_yok") → üye başına tipli değer çıkarımı (`DataType::Decode` yeniden kullanılır;
+  bool ByteMask/FieldMask bit çıkarma, FName names çözümü, enum üye adı eşleme,
+  ObjectProperty referans `Class'Path'` stili)
+- Makul olmayan değer uyarıları: NaN/inf float, sointu desenler (0xCCCCCCCC),
+  propsSize taşması — yanlış member offset için doğrulama sinyali
+- Çıktılar: `<game>_defaults.txt` (insan-okur) + `<game>_defaults.json`
+  (makine-okur, `dumperpro-cdo-defaults` v1) + SDK header'lara sınıf başına en
+  fazla 3 `// default: Uye = deger` yorumu (additive); result.json artifact
+  listesine kayıt; hiçbir CDO çözülemezse dosya yazılmaz (sıfır maliyet)
+- Sınırlar: 512 üye/sınıf (kırpma notu), CDO penceresi 0x10000
+
+**Doğrulama:** python sentez fixture `tests/cdo_fixture.py` (GObjects chunked + FField
+model UClass + CDO'lar + UEnum) + gerçek FileReader/NameArray/ObjectArray/CdoScraper/
+SDKGenerator hattını süren `tests/cdo_harness.cpp` (CMake dışı, manuel g++): 53/53
+PASS — değerler bit-doğru (42 / 3.75 / bit-true / FName / enum `EMyTest::Blue`),
+NaN + sointu uyarıları, `cdo_eslesmedi` atlamaları, JSON parse OK, SDK header'da
+`// default: Health = 42`; main.cpp e2e (temp profil) → result.json artifacts listesi
+doğrulandı; 0 yeni uyarı.
+
 ## [0.5.6] — 2026-11-22
 
 ### Eklendi — Şekil doğrulayıcılar: GWorld/GEngine/GInstance (patternsleuth-tipi)

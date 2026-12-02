@@ -25,6 +25,7 @@
 #include "ue/OffsetProbe.h"
 #include "dump/Dumps.h"
 #include "dump/SDKGenerator.h"
+#include "dump/CdoScraper.h"
 #include "dump/VTableResolver.h"
 #include "dump/ResultExport.h"
 #include "sig/SigFinder.h"
@@ -1401,11 +1402,18 @@ int main(int argc, char** argv) {
         WriteVTableFuncsTxt(outDir, vtList);
     }
 
+    // ---- CDO varsayilan degerleri (toplama asamasi) ----
+    // SDK header'larina gomulcek ornek yorumlar icin SDK uretiminden ONCE
+    // toplanir; <game>_defaults.txt/.json yan dosyalari SDK'den SONRA yazilir.
+    // ObjectArray hazir degilse Collect bos sonuc dondurur (sifir maliyet).
+    CdoResult cdoRes = CdoScraper::Collect(ctx);
+
     // ---- SDK ----
     if (!opt.noSdk) {
         SDKOptions so;
         so.outDir = outDir / "SDK";
         so.vtResults = &vtMap;
+        so.cdoDefaults = cdoRes.Empty() ? nullptr : &cdoRes;
         SDKGenerator gen(ctx, so);
         if (!gen.Generate()) {
             FailWithHint("SDK generation failed", "check --verbose output; dumps are still valid");
@@ -1414,6 +1422,26 @@ int main(int argc, char** argv) {
 
     // ---- signature files ----
     WriteSignatureFiles(gameName, sigFinder2, ver, outDir);
+
+    // ---- CDO varsayilan degerleri (yan dosyalar; SDK'den sonra) ----
+    // Uygun CDO yoksa hicbir dosya yazilmaz (bos yan dosya olusturulmaz).
+    bool cdoWritten = false;
+    size_t cdoClassCount = 0, cdoMemberCount = 0;
+    if (!cdoRes.Empty()) {
+        cdoClassCount = cdoRes.classes.size();
+        cdoMemberCount = cdoRes.MemberCount();
+        cdoWritten = CdoScraper::WriteFiles(cdoRes, gameName, outDir);
+        if (cdoWritten) {
+            Log::Ok("CDO varsayilanlari: %u sinif, %u uyelik -> %s + %s",
+                    (unsigned)cdoClassCount, (unsigned)cdoMemberCount,
+                    CdoScraper::TxtName(gameName).c_str(),
+                    CdoScraper::JsonName(gameName).c_str());
+        } else {
+            Log::Warn("CDO defaults dosyalari yazilamadi");
+        }
+    } else {
+        Log::Info("CDO cikarimi atlandi (uygun CDO yok)");
+    }
 
     // ---- functions.json + result.json (0.5.0: web platformu koprusu) ----
     // functions.json her zaman yazilir (--json'dan bagimsiz): GObjects uzerinden
@@ -1445,13 +1473,23 @@ int main(int argc, char** argv) {
         if (funcCount) rm.artifacts.push_back("functions.json");
         if (!opt.noSdk) rm.artifacts.push_back("SDK/");
         rm.artifacts.push_back("vtable_funcs.txt");
+        if (cdoWritten) {
+            rm.artifacts.push_back(CdoScraper::TxtName(gameName));
+            rm.artifacts.push_back(CdoScraper::JsonName(gameName));
+        }
         if (WriteResultManifest(outDir / "result.json", rm))
             Log::Ok("result.json written (web platform import manifest)");
     }
 
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     char doneBuf[512];
-    snprintf(doneBuf, sizeof(doneBuf), "Done in %.1fs -> %s", secs, outDir.string().c_str());
+    if (cdoWritten) {
+        snprintf(doneBuf, sizeof(doneBuf), "Done in %.1fs -> %s | CDO defaults: %u sinif / %u uyelik",
+                 secs, outDir.string().c_str(),
+                 (unsigned)cdoClassCount, (unsigned)cdoMemberCount);
+    } else {
+        snprintf(doneBuf, sizeof(doneBuf), "Done in %.1fs -> %s", secs, outDir.string().c_str());
+    }
     Log::Banner(doneBuf);
     return 0;
 }

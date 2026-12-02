@@ -7,6 +7,7 @@
 namespace dumper {
 
 class UEContext;
+struct CdoResult;   // dump/CdoScraper.h (yalnizca isaretci tutulur, dongusel include yok)
 
 struct SDKOptions {
     fs::path outDir;
@@ -16,6 +17,9 @@ struct SDKOptions {
     bool genFunctions = true;
     bool writeFuncsTxt = true;
     const std::map<std::string, VTResult>* vtResults = nullptr; // optional: name -> vtable result (tags funcs.txt)
+    // optional: CDO varsayilan degerleri (CdoScraper::Collect sonucu). Dolu
+    // ise sinif basina en fazla 3 ornek "// default: ..." yorum satiri yazilir.
+    const CdoResult* cdoDefaults = nullptr;
 };
 
 class SDKGenerator {
@@ -51,6 +55,7 @@ private:
     std::string CppEnumName(const std::string& engineName);       // ensure E prefix
     void EmitClassBody(std::ostream& os, const UEObject& cls);
     void EmitMembers(std::ostream& os, const UEObject& cls, u32 inheritedSize);
+    void EmitDefaultComments(std::ostream& os, const std::string& engineClassName); // CDO ornek yorumlari (<= 3 satir)
     void EmitFunctions(std::ostream& os, const UEObject& cls, std::vector<std::string>& funcsLines);
     void CollectAncestorNames(const UEObject& cls, std::set<std::string>& out);
 

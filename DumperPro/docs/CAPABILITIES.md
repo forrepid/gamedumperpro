@@ -320,6 +320,30 @@ motoru eklendi (eski GWorld ozel yolu ayni motoru kullanir):
   decoy (Level'siz World) oylamada eleniyor; 4-esit-aday belirsizlik varyanti
   temiz red; regresyonlar temiz (11 profil, AXML e2e)
 
+### 1.20 CDO varsayilan deger cikarimi (ClassDefaultObject scraping - YENI - TAMAMLANDI)
+
+REFERENCES.md 12.4 maddesi: ClassDefaultObject icerikleri artik SDK'ya tasiyor:
+- Yeni modul `src/dump/CdoScraper.*`: GObjects yuruyusu -> UClass filtresi ->
+  CDO dogrulamasi (kCDOFlag + CDO->Class == UClass; eslesmeyen "cdo_eslesmedi",
+  yoksa "cdo_yok") -> uyelik basina tipli deger cikarimi (DataType::Decode
+  yeniden kullanilir; bool ByteMask/FieldMask bit cikarma, FName names
+  cozumu, enum uye adi esleme, ObjectProperty referans Class'Path' stili)
+- Makul olmayan deger uyarilari: NaN/inf float, sointu desenler (0xCCCCCCCC),
+  propsSize tasmasi - yanlis member offset dogrulama sinyali olarak raporlanir
+- Ciktilar: `<game>_defaults.txt` (insan-okur, sinif basina uyelik satirlari +
+  atlanan sinif ozeti) + `<game>_defaults.json` (makine-okur, dumperpro-cdo-
+  defaults v1); SDK header'larina sinif basina en fazla 3 `// default: Uye =
+  deger` yorumu (additive)
+- Sifir-maliyet basarisizlik: hicbir CDO cozulemezse dosya YAZILMAZ (bos
+  sidecar yok), Info logu yeter; result.json artifact listesine kayit
+- Dogrulama: python sentez fixture `tests/cdo_fixture.py` (GObjects chunked +
+  FField-model UClass + CDO'lar + UEnum; ayirici degerler 42/3.75/bit-true/
+  FName/enum=Blue) + `tests/cdo_harness.cpp` (gercek FileReader/NameArray/
+  ObjectArray/CdoScraper/SDKGenerator hatti, CMake disi manuel g++): 53/53
+  PASS - degerler bit-dogru, NaN/sointu uyarilari, cdo_eslesmedi atlamalari,
+  JSON parse OK, SDK header'da `// default: Health = 42` goruldu; main.cpp
+  e2e (temp profil) result.json artifacts listesini dogruladi
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -352,8 +376,10 @@ motoru eklendi (eski GWorld ozel yolu ayni motoru kullanir):
 - [x] GWorld/GEngine/GInstance icin patternsleuth-tipi sekil dogrulayicilar
       (REFERENCES 12.3) - **TAMAMLANDI** (bkz. 1.19: ShapeSpec + oy tabanli
       kabul, super/outer/slot-window dogrulayicilari, sentez fixture e2e)
-- [ ] CDO (ClassDefaultObject) deger cikarimi -> SDK'ya varsayilan degerler
-      (REFERENCES 12.4)
+- [x] CDO (ClassDefaultObject) deger cikarimi -> SDK'ya varsayilan degerler
+      (REFERENCES 12.4) - **TAMAMLANDI** (bkz. 1.20: CdoScraper modulu,
+      defaults.txt/json sidecar + SDK header yorumlari, sentez fixture 53/53
+      PASS, main.cpp e2e)
 - [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
 - [ ] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
       (REFERENCES 12.5)

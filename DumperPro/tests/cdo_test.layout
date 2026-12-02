@@ -1,0 +1,7 @@
+image_base=0x180000000
+gnames_va=0x180002000
+gobjects_va=0x1800024C0
+test_class_va=0x180002800
+test_cdo_va=0x180002880
+names_count=0x25
+num_objects=0xC

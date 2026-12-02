@@ -15,6 +15,7 @@
 // ============================================================================
 
 #include "dump/SDKGenerator.h"
+#include "dump/CdoScraper.h"
 #include "ue/ObjectArray.h"
 #include "core/MemoryReader.h"
 #include "utils/Logger.h"
@@ -517,6 +518,7 @@ void SDKGenerator::EmitStructsAndClasses(std::ostream& structsOs, std::ostream& 
         os << "{\n";
 
         EmitMembers(os, o, inheritedSize);
+        if (opt_.cdoDefaults) EmitDefaultComments(os, name);   // CDO ornek yorumlari (eklemeli)
         EmitFunctions(os, o, FuncsSink());
 
         os << "};\n\n";
@@ -599,6 +601,29 @@ void SDKGenerator::EmitMembers(std::ostream& os, const UEObject& cls, u32 inheri
         const u64 gap = (u64)totalSize - cursor;
         os << "    uint8 UnknownData_" << HexW(cursor, 2) << "[0x" << HexW(gap, 2)
            << "]; // 0x" << HexW(cursor, 2) << "(0x" << HexW(gap, 2) << ")\n";
+    }
+}
+
+// ============================================================================
+// EmitDefaultComments - CDO varsayilan deger ornek yorumlari (eklemeli)
+//
+// opt_.cdoDefaults doluysa sinifin ilk 3 skaler uyeligi icin ornek yorum
+// satiri uretir (header sismeasin diye sinir 3'tur). Sinif CDO cikariminda
+// yoksa / degerleri yoksa hicbir sey yazilmaz.
+// ============================================================================
+
+void SDKGenerator::EmitDefaultComments(std::ostream& os, const std::string& engineClassName) {
+    if (!opt_.cdoDefaults || engineClassName.empty()) return;
+
+    const CdoClassData* cd = CdoScraper::FindClass(*opt_.cdoDefaults, engineClassName);
+    if (!cd || cd->members.empty()) return;
+
+    constexpr size_t kMaxDefaultComments = 3;
+    const size_t n = std::min(cd->members.size(), kMaxDefaultComments);
+    for (size_t i = 0; i < n; i++) {
+        const CdoMember& m = cd->members[i];
+        if (m.value.empty()) continue;
+        os << "    // default: " << m.name << " = " << m.value << "\n";
     }
 }
 
