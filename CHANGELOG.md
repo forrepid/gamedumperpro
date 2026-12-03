@@ -2,6 +2,36 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.5.8] — 2026-11-22
+
+### Eklendi — Blueprint yüzey taraması (shallow pass: flag + isim düzeyi)
+
+**Neden:** REFERENCES.md 12.5 — BP-üretilmiş sınıflar ve fonksiyonları SDK'da
+ayrıştırılmıyordu; shallow pass (baytkod/nod graf AYRIŞTIRMADAN) modding araçlaması
+için somut kazanç. Bytecode ayrıştırma açıkça kapsam dışı bırakıldı (txt başlığında
+"sonraki adım" notu ile).
+
+- Yeni modül `src/dump/BpScanner.*`: GObjects yürüyüşü → IsClassObj → ClassFlags
+  **biçim taraması** (sınıf nesnesinin ilk 0x100 baytı, 4 hizalı u32; UObject
+  başlığı 0x00-0x2F taranmaz; `_C` son eki yalnızca ikincil kanıt — tek başına
+  tespit değildir, sahte-pozitif fixture senaryosuyla test edildi)
+- BP fonksiyonları: `fnFlagsOff=0x3C` — FUNC_BlueprintCallable/Pure/Event; değerler
+  UAssetAPI Flags.cs + UnrealMappingsDumper unrealEnums.h kaynaklarından birebir
+  doğrulandı (0x04000000 / 0x08000000 / 0x10000000)
+- Çıktı: `<game>_blueprints.txt` (özet + sınıf başına fonksiyon satırları
+  [Callable|Pure|Event|Native]) + SDK header marker'ı `// Blueprint uretimi
+  (BP fonksiyon: N)` + fonksiyon satırlarına `// BP:` öneki; result.json
+  artifacts'a kayıt; BP sınıf yoksa dosya yazılmaz (sıfır maliyet)
+
+**Doğrulama:** python sentez fixture `tests/bp_fixture.py` (4 senaryo: BP üretilmiş
+sınıf + 4 fonksiyon, natif sınıf, adı _C ama flags'siz sınıf, header dekoysi) +
+gerçek hattı süren `tests/bp_harness.cpp` (CMake dışı): tüm doğrulamalar PASS —
+1 BP sınıf, 2 Callable / 1 Pure / 1 Callable+Native, natif ve sahte-_C
+raporlanmadı, header dekoysu atlandı, SDK marker'ları; fixture turunda yakalanan
+harita taşmaları (0x100 pencere çakışmaları, 0x28'lik ufunc yazımının 0x20
+aralıkla ezilmesi) düzeltildi; regresyonlar temiz (cdo/sig harness'leri PASS,
+11 profil, AXML e2e), 0 yeni uyarı.
+
 ## [0.5.7] — 2026-11-22
 
 ### Eklendi — CDO değer çıkarımı: SDK'ya varsayılan değerler (ClassDefaultObject scraping)

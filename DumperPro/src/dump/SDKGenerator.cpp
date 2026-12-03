@@ -16,6 +16,7 @@
 
 #include "dump/SDKGenerator.h"
 #include "dump/CdoScraper.h"
+#include "dump/BpScanner.h"
 #include "ue/ObjectArray.h"
 #include "core/MemoryReader.h"
 #include "utils/Logger.h"
@@ -506,6 +507,15 @@ void SDKGenerator::EmitStructsAndClasses(std::ostream& structsOs, std::ostream& 
         os << (isClass ? "// Class " : "// ScriptStruct ") << pkg.name << "." << name << "\n";
         os << "// Size: 0x" << HexW(totalSize, 4) << " (inherited 0x" << HexW(inheritedSize, 4) << ")\n";
 
+        // ---- BP uretimi isareti (12.5 shallow pass; eklemeli) ----
+        // BpScanner sonucu sinif adiyla eslesirse baslik yorumuna isaret eklenir.
+        if (isClass && opt_.bpInfo) {
+            const BpClassData* bpCls = BpScanner::FindClass(*opt_.bpInfo, name);
+            if (bpCls) {
+                os << "// Blueprint uretimi (BP fonksiyon: " << bpCls->bpFuncs.size() << ")\n";
+            }
+        }
+
         // ---- declaration (undumpable super -> UObject / no base) ----
         if (isClass) {
             os << "class " << CppClassName(name) << " : public "
@@ -641,6 +651,13 @@ void SDKGenerator::EmitFunctions(std::ostream& os, const UEObject& cls, std::vec
 
     const std::string clsCpp = o.IsClassObj() ? CppClassName(o.GetName())
                                               : CppStructName(o.GetName());
+
+    // BP uretilmis sinif eslesmesi (yalnizca o sinifin BP fonksiyonlari
+    // isaretlenir; yerel motor siniflarindaki BlueprintCallable'lar dokunulmaz
+    // kalir - baslik sisme kontrolu, 12.5 shallow pass)
+    const BpClassData* bpCls = opt_.bpInfo ? BpScanner::FindClass(*opt_.bpInfo, o.GetName())
+                                           : nullptr;
+
     std::set<std::string> seenFuncNames;
 
     for (const UEObject::Func& f : funcs) {
@@ -702,6 +719,14 @@ void SDKGenerator::EmitFunctions(std::ostream& os, const UEObject& cls, std::vec
                 os << "        " << texts[i].decl << ";" << texts[i].comment << "\n";
             }
             os << "    };\n";
+        }
+
+        // ---- BP fonksiyon yorumu (bildirim satirinin hemen ustu) ----
+        if (bpCls) {
+            const u32 ff = (u32)(f.flags & 0xFFFFFFFFu);
+            if (BpScanner::IsBpFunction(ff)) {
+                os << "    // BP: " << BpScanner::FuncFlagNames(ff) << "\n";
+            }
         }
 
         // ---- declaration ----

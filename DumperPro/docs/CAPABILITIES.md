@@ -344,6 +344,30 @@ REFERENCES.md 12.4 maddesi: ClassDefaultObject icerikleri artik SDK'ya tasiyor:
   JSON parse OK, SDK header'da `// default: Health = 42` goruldu; main.cpp
   e2e (temp profil) result.json artifacts listesini dogruladi
 
+### 1.21 Blueprint yuzey taramasi (shallow pass - YENI - TAMAMLANDI)
+
+REFERENCES.md 12.5'in "shallow pass (flag + isim duzeyi)" hedefi; bytecode ve
+node graf acikca kapsam disi (txt basliginda "sonraki adim" notu var):
+- Yeni modul `src/dump/BpScanner.*`: GObjects yuruyusu -> IsClassObj ->
+  ClassFlags BICIM taramasi: sinif nesnesinin ilk 0x100 bayti 4 hizali u32;
+  UObject basligi (0x00-0x2F) taranmaz; CLASS_CompiledFromBlueprint biti
+  aday olarak toplanir, tercih >= UE4.25+ bolgesi; "_C" son eki YALNIZCA
+  ikincil kanit (tek basina tespit degildir - sahte-pozitif fixture'i var)
+- BP fonksiyonlari: fnFlagsOff=0x3C flag'leri - FUNC_BlueprintCallable/
+  Pure/Event (Dumper-7 EFunctionFlags; degerler UAssetAPI Flags.cs +
+  UnrealMappingsDumper unrealEnums.h'dan birebir dogrulandi:
+  0x04000000/0x08000000/0x10000000)
+- Cikti: `<game>_blueprints.txt` (ozet + sinif basina fonksiyon satirlari
+  [Callable|Pure|Event|Native]) + SDK header marker'i `// Blueprint
+  uretimi (BP fonksiyon: N)` + fonksiyon satirlarina `// BP:` on eki;
+  result.json artifacts'a kayit; BP sinif yoksa dosya yazilmaz
+- Dogrulama: python sentez fixture `tests/bp_fixture.py` (4 senaryo: BP
+  uretimli sinif + 4 fonksiyon, natif sinif, ad _C ama flags'siz sinif,
+  header dekoysi) + `tests/bp_harness.cpp` (gercek hatt, CMake disi):
+  TUM dogrulamalar PASS - 1 BP sinif, 2 Callable/1 Pure/1 Callable+Native,
+  natif ve sahte-_C raporlanmadi, header dekoysu atlandi, SDK marker'leri;
+  gercginlik: cdo/sig harnesleri PASS, 11 profil, AXML e2e
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -381,8 +405,9 @@ REFERENCES.md 12.4 maddesi: ClassDefaultObject icerikleri artik SDK'ya tasiyor:
       defaults.txt/json sidecar + SDK header yorumlari, sentez fixture 53/53
       PASS, main.cpp e2e)
 - [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
-- [ ] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
-      (REFERENCES 12.5)
+- [x] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
+      (REFERENCES 12.5) - **TAMAMLANDI** (bkz. 1.21: shallow pass flag + isim
+      duzeyi; bytecode/graf hala uzun vade arastirmasi)
 - [x] UE surum tablosunu 5.4+ icin genisletmek (yalnizca veri ekleme)
       - **TAMAMLANDI** (bkz. 1.4: Builtins tablosunda UE5.4/5.5/5.6 satirlari,
       README surum araliklari 5.0-5.6'ya guncellendi; UE5.4+ satirlari UE5.3

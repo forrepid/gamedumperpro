@@ -8,6 +8,7 @@ namespace dumper {
 
 class UEContext;
 struct CdoResult;   // dump/CdoScraper.h (yalnizca isaretci tutulur, dongusel include yok)
+struct BpResult;    // dump/BpScanner.h (yalnizca isaretci tutulur, dongusel include yok)
 
 struct SDKOptions {
     fs::path outDir;
@@ -20,6 +21,11 @@ struct SDKOptions {
     // optional: CDO varsayilan degerleri (CdoScraper::Collect sonucu). Dolu
     // ise sinif basina en fazla 3 ornek "// default: ..." yorum satiri yazilir.
     const CdoResult* cdoDefaults = nullptr;
+    // optional: Blueprint yuzey taramasi (BpScanner::Collect sonucu; 12.5
+    // shallow pass). Dolu ise BP uretilmis siniflarin baslik yorumuna
+    // "// Blueprint uretimi (BP fonksiyon: N)" ve o sinifin BP flag'li
+    // fonksiyonlarina "// BP: <flagler>" yorum satirlari yazilir.
+    const BpResult* bpInfo = nullptr;
 };
 
 class SDKGenerator {

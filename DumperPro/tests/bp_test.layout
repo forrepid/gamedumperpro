@@ -1,0 +1,9 @@
+image_base=0x180000000
+gnames_va=0x180002000
+gobjects_va=0x180002420
+bp_class_va=0x180002B00
+native_class_va=0x180002A00
+fake_class_va=0x180002C00
+decoy_class_va=0x180002E00
+names_count=0x20
+num_objects=0xF

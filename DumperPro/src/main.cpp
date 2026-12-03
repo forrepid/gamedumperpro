@@ -26,6 +26,7 @@
 #include "dump/Dumps.h"
 #include "dump/SDKGenerator.h"
 #include "dump/CdoScraper.h"
+#include "dump/BpScanner.h"
 #include "dump/VTableResolver.h"
 #include "dump/ResultExport.h"
 #include "sig/SigFinder.h"
@@ -1408,12 +1409,19 @@ int main(int argc, char** argv) {
     // ObjectArray hazir degilse Collect bos sonuc dondurur (sifir maliyet).
     CdoResult cdoRes = CdoScraper::Collect(ctx);
 
+    // ---- Blueprint yuzey taramasi (12.5 shallow pass: flag + isim duzeyi) ----
+    // SDK header isaretleri icin SDK uretiminden ONCE toplanir;
+    // <game>_blueprints.txt SDK'den SONRA yazilir. BP uretilmis sinif yoksa
+    // hicbir dosya yazilmaz (sifir maliyetli mod).
+    BpResult bpRes = BpScanner::Collect(ctx);
+
     // ---- SDK ----
     if (!opt.noSdk) {
         SDKOptions so;
         so.outDir = outDir / "SDK";
         so.vtResults = &vtMap;
         so.cdoDefaults = cdoRes.Empty() ? nullptr : &cdoRes;
+        so.bpInfo = bpRes.Empty() ? nullptr : &bpRes;
         SDKGenerator gen(ctx, so);
         if (!gen.Generate()) {
             FailWithHint("SDK generation failed", "check --verbose output; dumps are still valid");
@@ -1441,6 +1449,25 @@ int main(int argc, char** argv) {
         }
     } else {
         Log::Info("CDO cikarimi atlandi (uygun CDO yok)");
+    }
+
+    // ---- Blueprint yuzey taramasi (yan dosya; SDK'den sonra) ----
+    // BP uretilmis sinif yoksa hicbir dosya yazilmaz ve sadece bilgi log'u verilir.
+    bool bpWritten = false;
+    size_t bpClassCount = 0, bpFuncCount = 0;
+    if (!bpRes.Empty()) {
+        bpClassCount = bpRes.classes.size();
+        bpFuncCount = bpRes.BpFunctionCount();
+        bpWritten = BpScanner::WriteFiles(bpRes, gameName, outDir);
+        if (bpWritten) {
+            Log::Ok("BP yuzey taramasi: %u uretilmis sinif, %u BP fonksiyon -> %s",
+                    (unsigned)bpClassCount, (unsigned)bpFuncCount,
+                    BpScanner::TxtName(gameName).c_str());
+        } else {
+            Log::Warn("Blueprint tarama dosyasi yazilamadi");
+        }
+    } else {
+        Log::Info("BP yuzey taramasi: uretilmis sinif yok");
     }
 
     // ---- functions.json + result.json (0.5.0: web platformu koprusu) ----
@@ -1476,6 +1503,9 @@ int main(int argc, char** argv) {
         if (cdoWritten) {
             rm.artifacts.push_back(CdoScraper::TxtName(gameName));
             rm.artifacts.push_back(CdoScraper::JsonName(gameName));
+        }
+        if (bpWritten) {
+            rm.artifacts.push_back(BpScanner::TxtName(gameName));
         }
         if (WriteResultManifest(outDir / "result.json", rm))
             Log::Ok("result.json written (web platform import manifest)");
