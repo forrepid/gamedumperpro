@@ -397,6 +397,8 @@ node graf acikca kapsam disi (txt basliginda "sonraki adim" notu var):
 
 ### 2.2 Orta vade
 - [ ] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
+      - arastirma/plani doc/RESEARCH.md bolum 1'de (ECMA-335 minimal yazici,
+      3 asamali plan; saf C++ hizasinda Mono.Cecil yok)
 - [x] GWorld/GEngine/GInstance icin patternsleuth-tipi sekil dogrulayicilar
       (REFERENCES 12.3) - **TAMAMLANDI** (bkz. 1.19: ShapeSpec + oy tabanli
       kabul, super/outer/slot-window dogrulayicilari, sentez fixture e2e)
@@ -405,6 +407,8 @@ node graf acikca kapsam disi (txt basliginda "sonraki adim" notu var):
       defaults.txt/json sidecar + SDK header yorumlari, sentez fixture 53/53
       PASS, main.cpp e2e)
 - [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
+      - arastirma/plani doc/RESEARCH.md bolum 2'de (onerilen yol: emulator
+      gdbstub RSP istemcisi -> IMemoryReader arayuzune RspReader modulu)
 - [x] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
       (REFERENCES 12.5) - **TAMAMLANDI** (bkz. 1.21: shallow pass flag + isim
       duzeyi; bytecode/graf hala uzun vade arastirmasi)

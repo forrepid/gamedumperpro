@@ -1,0 +1,87 @@
+# DumperPro - Arastirma notlari (roadmap acik maddeleri)
+
+Bu dokuman, YAPILACAKLAR listesinde kalan maddelerin "ara-bul-incele" asamasini
+belgeler; her bolum uygulama plani + dogrulama stratejisi icerir. Tarih: 2026-11-22.
+
+## 1. Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
+
+**Mevcut durum:** `src/il2cpp/Il2CppDummyDll.*` metadata'yi tip/alan/metod duzeyinde
+modelleyip raporluyor; ancak gercek, yuklenebilir .NET assembly (PE + ECMA-335
+metadata + IL govdesi) uretilmiyor. Il2CppDumper bu isi Mono.Cecil (managed C#)
+ile yapiyor; DumperPro saf C++ oldugu icin Cecile baglanamaz.
+
+**Plan (ECMA-335 minimal yazici, 3 asama):**
+1. Metadata tablolari (alt kume): Module(0x00), TypeRef(0x01), TypeDef(0x02),
+   Field(0x04), MethodDef(0x06), Param(0x08), TypeSpec? (generic'ler v1'de
+   atlanir), CustomAttribute(0x0C) - Il2CppType -> TypeRef/TypeDef esleme;
+   #Strings/#Blob/#US heap + #~ tablo akisi (heap-size flag, sorted-tablo maskesi)
+2. PE/CLI: .text bolumunde CLI header (0x48) + metadata root (BSJB) + entrypoint
+   stub; method RVA'lari dummy `ret` thunk'larina veya 0 (native eslestirme
+   varsa gercek RVA notu CustomAttribute olarak yazilir)
+3. Dogrulama: sentez metadata fixture'i (cdo_fixture tarzi) -> uretilen DLL'i
+   `System.Reflection.Metadata` ile .NET'ten (dotnet script varsa) veya
+   dnSpy/ILSpy acilisiyla dogrulama; peverify yerine ILDASM round-trip
+
+**Risk/eter:** tablo satir indeksleme + heap offset pad kurallari (ECMA-335 II.24)
+hataya acik; v1 kapsam: sinif/alan/metod imzalari + enum sabit degerleri
+(Constant tablosu 0x0B). Generic tipler ve interface implements v2'ye birakilir.
+
+## 2. ELF canli destek (Android emulator okuma katmani)
+
+**Iki gecerli yol:**
+- (a) QEMU/Android emulator gdbstub (RSP protokolu): emulator `-qemu -gdb tcp::5554`
+  veya `adb jdwp` degil, emulatorun `gdbserver` portuna RSP istemci baglantisi;
+  `g`/`G`, `m addr,len` paketleri guest fiziksel/sanal bellek okur. Arti: root
+  gerektirmez, emulatore ozel; eksi: ptrace dosyali okumadan yavas, cihaz
+  baglantisi yonetimi (qemu monitor ile program baslatma) gerekir.
+- (b) Host tarafinda ptrace + `process_vm_readv`: emulator QEMU surecine baglanip
+  guest RAM yedegini okumak mumkun DEGIL (guest fiziksel bellek QEMU user
+  adres uzayinda ama haritasi surum-bagli ve yapilandirilmis; LdxRaw benzeri
+  reverse-engineering gerekir - kapali FName havuzu disi, kapsam genisler).
+
+**Onerilen:** (a) RSP istemci modulu `src/core/RspReader.*` - `IMemoryReader`
+arayuzunu uygular (Read/ReadPtr/ReadI32/ReadScatter); HexTool/OpenLive hattina
+dogal oturur. Dogrulama: emulator yerine gtest tarzi degil, gercek qemu `-gdb`
+ile sentez ELF (testlib.so tarzi) uzerinden okuma e2e; Linux host'ta yapilabilir.
+
+## 3. Kapali FName havuzlari (sifir cozme/anahtar arastirmasi)
+
+**Sinyal:** printable-ratio testi zaten var (NameArray). Ek sinyaller: havuz
+blocs'larinda u16 UTF-16 agirlikli veri ama ASCII disi dagilim; XOR anahtarli
+girdilerde ayni blok icinde tekrar eden bayt-maskeleri.
+**Yontem:** (1) anahtar-aday arama: girdi header'indaki (bIsWide+Len) bilinen
+bit duzeni korunur genelde - Len alanini degil veri baytlarini XOR'layan
+suzumlerde 32-bit anahtar adaylarini printable-oracle ile filterele;
+(2) prozelli-anahtar: il2cpp string literal havuzu ile FName havuzu arasinda
+ortak anahtar kullanimi test et; (3) basarisizlikta rapora "sifreli havuz"
+etiketi + cikis 0 (sessiz bozuk isim uretme YOK).
+**Kapsam:** arastirma + tespit iyilestirmesi; garanti cozum yok (ozel sularda
+RSA-anahtarli sifreleme bilen build'ler var).
+
+## 4. Surucu imzali yukleme paketi (kernel modulu)
+
+**Gercek akis:** EV/ova kod imzalama sertifikasi + (Windows 10/11 1607+)
+Microsoft Hardware Dev Center "attestation signing" (HLK testi gerektirmeyen
+hizli akis) -> .cat + imzali .sys; yukleme: `sc create` / `pnputil`. DumperPro
+kernel modulu zaten test-signing modunda calisiyor (docs/KERNEL.md).
+**Plan:** build kit'e `sign.ps1` (signtool /fd sha256 /tr TSA /ds) + dev center
+cab paketleme betigi; HVCI/acik Sistem bütünlugu hedeflerde attestation
+imzasi zorunlu - test-signing yeterli olmadigini README'ye not ekle.
+
+## 5. Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi)
+
+**Kapsam:** YALNIZCA liste (asset acma/cozme disi - FModel/kapsam disi degil).
+- .pak: EOF'ta footer (magic 0x5A6F12E1, v8/v9/v11), index ofseti + sifreli
+  index desteği (anahtar games.ini'den); path-hash index yeterli (tam index
+  sifreliyse liste yazilamaz - "sifreli index" etiketi)
+- .utoc/.ucas (IoStore Zen): TOC header magic 'ZENTOC'? (0x5A6F4354 'TOCZ'
+  little-endian), paket id tablosu + entry metadata; sifreli TOC anahtar
+  games.ini'den
+- Cikti: `<game>_packages.txt` (pak/utoc kayit sayisi, ilk N yol) + JSON;
+  StaticAnalyzer'a 4. format olarak baglanir (magic sniffing)
+**Dogrulama:** python sentez .pak/utoc uretici (fixture kalibi) + gercek
+oyun paketi (varsa) uzerinden yol listesi eslesmesi.
+
+---
+Bu dokuman yol haritasi maddeleriyle eslestirilir: 1 -> Dummy DLL, 2 -> ELF canli,
+3 -> FName sifreleme arastirmasi, 4 -> surucu imzalama, 5 -> pak listeleme.
