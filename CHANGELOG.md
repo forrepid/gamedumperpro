@@ -2,6 +2,50 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.6.0] — 2026-12-03
+
+### Eklendi — Dummy DLL üretimi: gerçek ECMA-335 assembly yazıcısı (Il2CppDumper paritesi, saf C++)
+
+**Neden:** Yol haritası 2.2'nin en kapsamlı kalan maddesi. Il2CppDumper bu işi
+dnlib (managed C#) ile yapar; DumperPro saf C++ olduğu için aynı parite ancak
+PE + CLI + metadata'yı el yazımıyla üretmekle mümkündü. Artık çıktı *derlenebilir
+C# kaynak* değil, **gerçek, yüklenebilir .NET assembly** — dnSpy/ILSpy doğrudan
+açar, derleme gerekmez.
+
+- Yeni modül `src/il2cpp/AsmWriter.*`: image başına PE32 (I386) + CLI header
+  (0x48, ILONLY) + BSJB v4.0.30319 (5 stream) + `#~` tablo akışı; tablolar
+  Module/TypeRef/TypeDef/Field/MethodDef/Param/MemberRef/Constant/
+  CustomAttribute/AssemblyRef; coded-index genişlikleri iki geçişli hesap
+- `Il2CppBinaryMatch::ResolveTypeTable` — Il2CppType tablosunun düzleştirilmiş
+  çözümü (kind / byref / pinned / inner / defIndex / name; v<23
+  TypeDefinitionIndex, v23+ Il2CppClass name/ns → metadata eşlemesi)
+- `Il2Metadata` fieldDefaultValues parse'ı (il2cpp_field_default_value 12B× +
+  fieldAndParamDefData blob, cap 16 MB) — enum sabitleri Constant tablosunda
+  gerçek değerlerle yazılıyor; metadata-yalnız modda yazılmaz (sessiz tahmin yok)
+- İmzalar: primitive / PTR / SZARRAY / BYREF / PINNED / CLASS / VALUETYPE
+  birebir; GENERICINST/VAR/MVAR/ARRAY/FNPTR → System.Object (v1 kapsamı,
+  RESEARCH.md'de v2 notu)
+- Attribute'lar: her DLL'e Il2CppDummyDll namespace'inde Address/Token/
+  FieldOffset (Il2CppDumper seması); CustomAttribute blob Prolog+SerString;
+  metod [Token]+[Address(RVA,Offset,VA)], alan [Token]+[FieldOffset], tip
+  [Token]; il2cpp'de field flags olmadığından alanlar public (0x0006),
+  enum'ta value__ 0x1806 / sabitler 0x0056 (belgeli varsayılan)
+- IL gövdeler: ret-stub (2 bayt) + attribute ctor ldarg.0/call/ret; abstract
+  RVA 0; `<Module>` ilk TypeDef + ön-RID kaydı (ileri referanslar doğru
+  çözülür); cross-image tipler AssemblyRef + TypeRef
+- Deterministik MVID (FNV-1a + xorshift64, RFC4122 v4) — aynı girdi aynı DLL
+- result.json artifacts'a "DummyDll" eklendi
+
+**Doğrulama:** sentez fixture `tests/il2cpp_fixture.py` (metadata v27 + x86-64
+ELF64 sentez binary: CodeGenModule + MetadataRegistration + Il2CppType tablosu)
++ **bağımsız** Python okuyucu `tests/asmwriter_verify.py` (PE/CLI/BSJB/#~ satır
+akışı; coded genişlikler yazıcıdan bağımsız hesap; tablo içerikleri; CA blob
+parse; Constant değerleri; IL gövde; MVID): **178/178 PASS**. Regresyonlar
+temiz: sig_shape 2/2, cdo harness, bp harness, AXML e2e.
+
+**Bilinçli sınırlar (v1):** generic tipler Object imzalı; interface implements
+yazılmaz; property/event tabloları yok (RESEARCH.md v2 kapsamına taşındı).
+
 ## [0.5.8] — 2026-11-22
 
 ### Eklendi — Blueprint yüzey taraması (shallow pass: flag + isim düzeyi)

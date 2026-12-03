@@ -8,7 +8,7 @@
 //
 //   g++ -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Isrc -o
 //       build/cdo_harness tests/cdo_harness.cpp src/dump/CdoScraper.cpp
-//       src/dump/SDKGenerator.cpp src/ue/Offsets.cpp src/ue/UEVersion.cpp
+//       src/dump/SDKGenerator.cpp src/dump/BpScanner.cpp src/ue/Offsets.cpp src/ue/UEVersion.cpp
 //       src/ue/UEObject.cpp src/ue/NameArray.cpp src/ue/ObjectArray.cpp
 //       src/core/MemoryReader.cpp src/core/FileReader.cpp src/core/PEFile.cpp
 //       src/core/DataType.cpp src/utils/Logger.cpp src/utils/Progress.cpp

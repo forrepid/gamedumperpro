@@ -58,6 +58,17 @@ struct Il2ParamInfo {
     i32 typeIndex = -1;
 };
 
+// metadata fieldDefaultValues kaydi (enum sabitleri - DummyDll Constant
+// tablosu icin): il2cpp_field_default_value { i32 fieldIndex; i32 typeIndex;
+// i32 dataIndex; } (12 bayt, tum surumler). dataIndex fieldAndParamDefData
+// blob'u icine ofsettir; deger boyutu Il2CppType elemType'indan gelir
+// (binary eslestirmesi varsa AsmWriter tarafindan cozulur).
+struct Il2FieldDefault {
+    i32 fieldIndex = -1;
+    i32 typeIndex = -1;
+    i32 dataOffset = -1;
+};
+
 // ---------------------------------------------------------------------------
 // metadataUsages (metadata v19..24.5): runtime'in "bu kodgen global hucreye
 // hangi metadata kaydini baglayacagi" eslestirmeleri. Layout Il2CppDumper
@@ -106,6 +117,17 @@ struct Il2Metadata {
     std::vector<Il2FieldInfo> fields;
     std::vector<Il2MethodInfo> methods;
     std::vector<Il2ParamInfo> params;
+
+    // ---- fieldDefaultValues (enum sabit degerleri) --------------------------
+    // Il2CppDumper Metadata.cs GetFieldDefaultValueFromData ile ayni kaynak:
+    // fieldIndex -> (Il2CppType indexi, default data blob'u icindeki ofset).
+    // Boyut/tip bilgisi binary eslestirmesiyle (Il2CppType elemType) cozulur;
+    // metadata-yalniz modda tipler cozunemediginden sabit degerler yazilmaz
+    // (sessiz tahmin yok - DummyDll kaynak stub'unda 0..n kalir).
+    bool hasFieldDefaults = false;
+    u32 fieldDefaultCount = 0;
+    std::vector<Il2FieldDefault> fieldDefaults;   // fieldIndex -> kayit (fieldCount cap)
+    std::vector<u8> defaultValueData;             // fieldAndParamDefData blob'u (cap 16 MB)
 
     u32 stringLiteralCount = 0;
     std::vector<std::string> stringLiterals; // cap'li ornek

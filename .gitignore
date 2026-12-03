@@ -90,3 +90,8 @@ Thumbs.db
 /skills/
 truncated.dat
 junk.bin
+
+# dumper test ciktilari
+DumperPro_Out/
+DumperPro/tests/tmp/
+DumperPro/build/

@@ -1427,4 +1427,111 @@ std::string Il2CppBinaryMatch::ResolveTypeCSharpName(const Il2Metadata& meta, co
     return ResolveTypeIdx(haveView ? &v : nullptr, &bin, meta, typeIndex, visited, res);
 }
 
+// ============================================================================
+// ResolveTypeTable: Il2CppType tablosunun duzlestirilmis cozumu.
+// Il2CppType layout (il2cpp runtime, v16..31 stabil):
+//   x64: { void* data; unsigned bits: attrs16 | type8 | num_mods6 | byref1 |
+//          pinned1 }  -> 12 bayt; x86: { u32 data; u32 bits } -> 8 bayt
+// CLASS/VALUETYPE data: v23+ Il2CppClass* (name +0x10, namespaze +0x18);
+// v<23: TypeDefinitionIndex (i32) -> meta.types indexi.
+// PTR/SZARRAY data: ic Il2CppType* (typesVa dizisinde VA->index eslemesi).
+// ============================================================================
+bool Il2CppBinaryMatch::ResolveTypeTable(const Il2Metadata& meta, const Il2BinaryResult& bin,
+                                         const u8* binData, size_t binSize,
+                                         std::vector<Il2ResolvedType>& out) {
+    out.clear();
+    if (!bin.valid || !bin.typesResolved || !bin.typesVa || !binData || binSize == 0)
+        return false;
+
+    BinaryView v;
+    std::string archTmp;
+    if (!BuildAnyView(binData, binSize, v, archTmp)) return false;
+
+    const u32 total = std::min<u32>(bin.typesCount, 2000000u);
+    if (total == 0) return false;
+
+    // Il2CppType* VA -> tablo index haritasi (PTR/SZARRAY ic cozumu)
+    std::unordered_map<u64, u32> vaToIdx;
+    vaToIdx.reserve(total);
+    for (u32 k = 0; k < total; k++) {
+        bool ok = false, prel = false;
+        const u64 tp = v.ReadPtrVa(bin.typesVa + (u64)k * v.ps, ok, prel);
+        if (ok && tp) vaToIdx.emplace(tp, k);
+    }
+
+    // meta.types "Ns.Name" -> index haritasi (defIndex eslemesi)
+    std::unordered_map<std::string, u32> typeByName;
+    typeByName.reserve(meta.types.size() * 2);
+    for (size_t i = 0; i < meta.types.size(); i++) {
+        const Il2TypeInfo& t = meta.types[i];
+        typeByName.emplace(t.ns.empty() ? t.name : t.ns + "." + t.name, (u32)i);
+    }
+
+    out.resize(total);
+    bool anyOk = false;
+    for (u32 k = 0; k < total; k++) {
+        bool ok = false, prel = false;
+        const u64 tp = v.ReadPtrVa(bin.typesVa + (u64)k * v.ps, ok, prel);
+        if (!ok || !tp) continue;
+        u64 off = 0;
+        if (!v.MapVa(tp, off)) continue;
+        if (off + v.ps + 4 > v.sz) continue;
+
+        const u64 dataVal = v.ReadPtrVa(tp, ok, prel);
+        const u32 bitsWord = Rd32(v.d + off + v.ps);
+        const u32 type = (bitsWord >> 16) & 0xFFu;
+
+        Il2ResolvedType rt;
+        rt.byref = ((bitsWord >> 30) & 1u) != 0;
+        rt.pinned = ((bitsWord >> 31) & 1u) != 0;
+
+        switch (type) {
+            case 0x0F:      // PTR
+            case 0x1D: {    // SZARRAY
+                rt.kind = (u8)type;
+                auto it = vaToIdx.find(dataVal);
+                if (it != vaToIdx.end()) rt.inner = (i32)it->second;
+                break;
+            }
+            case 0x11:      // VALUETYPE
+            case 0x12: {    // CLASS
+                rt.kind = (u8)type;
+                if (meta.version < 23) {
+                    const i64 idx = (i64)(i32)(u32)dataVal;
+                    if (idx >= 0 && (u64)idx < meta.types.size()) {
+                        rt.defIndex = (i32)idx;
+                        const Il2TypeInfo& t = meta.types[(size_t)idx];
+                        rt.name = t.ns.empty() ? t.name : t.ns + "." + t.name;
+                        anyOk = true;
+                    }
+                } else {
+                    const u64 klass = dataVal;
+                    if (klass && v.InAny(klass)) {
+                        bool n1 = false;
+                        const u64 namePtr = v.ReadPtrVa(klass + 0x10, n1, prel);
+                        if (n1 && namePtr) {
+                            const std::string name = v.ReadCStrVa(namePtr);
+                            const u64 nsPtr = v.ReadPtrVa(klass + 0x18, n1, prel);
+                            const std::string ns = (n1 && nsPtr) ? v.ReadCStrVa(nsPtr) : "";
+                            if (!name.empty()) {
+                                rt.name = ns.empty() ? name : ns + "." + name;
+                                auto it = typeByName.find(rt.name);
+                                if (it != typeByName.end()) rt.defIndex = (i32)it->second;
+                                anyOk = true;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                rt.kind = (u8)type;   // primitive / GENERICINST / VAR / ARRAY ...
+                anyOk = true;
+                break;
+        }
+        out[k] = std::move(rt);
+    }
+    return anyOk;
+}
+
 } // namespace dumper

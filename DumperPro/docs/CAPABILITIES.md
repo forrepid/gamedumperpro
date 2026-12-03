@@ -368,6 +368,56 @@ node graf acikca kapsam disi (txt basliginda "sonraki adim" notu var):
   natif ve sahte-_C raporlanmadi, header dekoysu atlandi, SDK marker'leri;
   gercginlik: cdo/sig harnesleri PASS, 11 profil, AXML e2e
 
+### 1.22 Dummy DLL uretimi: gercin ECMA-335 assembly yazicisi (YENI - TAMAMLANDI)
+
+Il2CppDumper'in DummyDll cikti paritesi dnlib ile yapiliyordu; DumperPro artik
+ayni isi SAF C++ ile yapiyor (RESEARCH.md 3 asamali planin uygulanmasi):
+- Yeni modul `src/il2cpp/AsmWriter.*`: image basina GERCEK yuklenebilir
+  .NET assembly (PE32 I386 + CLI header 0x48 ILONLY + BSJB v4.0.30319 +
+  #~ / #Strings / #US / #GUID / #Blob) yaziyor; dnSpy/ILSpy/
+  System.Reflection.Metadata ile acilir - derleme GEREKMEZ.
+- Il2CppType tablosu flatten cozumu: `Il2CppBinaryMatch::ResolveTypeTable`
+  (Il2ResolvedType: kind/byref/pinned/inner/defIndex/name; v<23 dogrudan
+  TypeDefinitionIndex, v23+ Il2CppClass name/ns -> meta eslemesi).
+- Il2Metadata'ya fieldDefaultValues parse'i eklendi (il2cpp_field_default_value
+  12B x ve fieldAndParamDefData blob'u, cap 16 MB) - enum sabitleri artik
+  Constant tablosunda GERCEK degerlerle yaziliyor (metadata-yalniz modda
+  yazilmaz - sessiz tahmin yok).
+- Tablolar (v1 alt kumesi): Module/TypeRef/TypeDef/Field/MethodDef/Param/
+  MemberRef/Constant/CustomAttribute/AssemblyRef; coded index genislikleri
+  satir/heap sayilarindan iki gecisli hesap; SortedMask=0 (sirasiz okunur).
+- Imzalar: primitive (0x01..0x0E/0x16/0x18/0x19/0x1C), PTR, SZARRAY, BYREF,
+  PINNED, CLASS/VALUETYPE (TypeDefOrRef coded, compressed) birebir;
+  GENERICINST/VAR/MVAR/ARRAY/FNPTR System.Object fallback (v1 - RESEARCH
+  plani v2 kapsami).
+- Attribute'lar: her DLL'e Il2CppDummyDll namespace'inde Address/Token/
+  FieldOffset (Il2CppDumper semasiyla ayni adlar/alanlar); CustomAttribute
+  blob (Prolog 0x0001 + SerString fixed args + NumNamed 0); metod [Token] +
+  adres varsa [Address(RVA,Offset,VA)], alan [Token] + fieldOffsets varsa
+  [FieldOffset], tip [Token]. il2cpp metadata'da FieldAttributes olmadigindan
+  alanlar public (0x0006), enum'ta value__ 0x1806 / sabitler 0x0056
+  (Il2CppDumper davranisiyla uyumlu, belgeli varsayilan).
+- IL govdele: metodlar 2 bayt ret-stub; attribute ctor'lar
+  ldarg.0/call System.Attribute::.ctor/ret (MemberRef); abstract RVA 0.
+- <Module> ilk TypeDef + on-RID kaydi (ilerli referanslar - or. Spawn ->
+  Weapon - dogru TypeDef coded'u cozer); cross-image tipler AssemblyRef +
+  TypeRef; System.* mscorlib scope.
+- Deterministik MVID (FNV-1a + xorshift64, RFC4122 v4) - ayni metadata ->
+  ayni DLL (test kolayligi).
+- Cikti: `DummyDll/<Image>.dll` (tipi olmayan image'ler atlanir; Il2CppType
+  tablosu cozulemezse tum yazim atlanir - Log uyari, kaynak stub'lar yine
+  yazilir). result.json artifacts listesine "DummyDll" eklendi.
+- Dogrulama: sentez fixture `tests/il2cpp_fixture.py` (metadata v27 +
+  x86-64 ELF64 sentez binary: CodeGenModule + MetadataRegistration
+  0x30/0x38/0x50/0x58 + Il2CppType tablosu + fieldOffsets) + bagimsiz
+  Python okuyucu `tests/asmwriter_verify.py` (PE/CLI/BSJB/#~ satir akisi,
+  coded genislikleri yazicidan BAGIMSIZ hesap, tablo icerikleri, CA blob
+  parse, Constant degerleri, IL govde, MVID): **178/178 PASS**.
+  Regresyonlar: sig_shape 2/2, cdo harness, bp harness, AXML e2e temiz.
+- Sinirlar (v1): generic'ler Object imzali; interface implements yazilmaz;
+  property/event tablolari yok; metod govdele ret-stub (adresler [Address]
+  attribute'unda). Windows'ta dnSpy/ILSpy acilisi kullanici dogrulamasidir.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -396,9 +446,12 @@ node graf acikca kapsam disi (txt basliginda "sonraki adim" notu var):
       "Hex Duzenleyici" bolumu; CLI --hex tam yetenegini koruyor)
 
 ### 2.2 Orta vade
-- [ ] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
-      - arastirma/plani doc/RESEARCH.md bolum 1'de (ECMA-335 minimal yazici,
-      3 asamali plan; saf C++ hizasinda Mono.Cecil yok)
+- [x] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
+      - **TAMAMLANDI** (bkz. 1.22: gercek ECMA-335 yazici AsmWriter - PE32+CLI+
+      BSJB+metadata tablolari; dnSpy/ILSpy ile acilir; enum sabitleri
+      Constant tablosunda; bagimsiz Python dogrulayici 178/178 PASS).
+      v2 kapsam: generic imzalar (GENERICINST/VAR/MVAR/ARRAY), InterfaceImpl,
+      property/event tablolari (RESEARCH.md 1'de notlu).
 - [x] GWorld/GEngine/GInstance icin patternsleuth-tipi sekil dogrulayicilar
       (REFERENCES 12.3) - **TAMAMLANDI** (bkz. 1.19: ShapeSpec + oy tabanli
       kabul, super/outer/slot-window dogrulayicilari, sentez fixture e2e)

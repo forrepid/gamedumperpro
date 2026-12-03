@@ -8,6 +8,7 @@
 // ============================================================================
 
 #include "il2cpp/Il2CppDummyDll.h"
+#include "il2cpp/AsmWriter.h"
 #include "utils/StrUtil.h"
 #include "utils/Logger.h"
 
@@ -142,23 +143,24 @@ std::string Il2CppDummyDll::BuildAttributesCs() {
 
 std::string Il2CppDummyDll::BuildReadmeTxt() {
     std::string o;
-    o += "DumperPro - DummyDll (kaynak duzeyi, Il2CppDumper paritesi)\n";
-    o += "============================================================\n\n";
-    o += "Bu klasor image basina DERLENEBILIR C# kaynak dosyalari icerir.\n";
-    o += "Derleyerek Il2CppDumper'in DummyDll ciktiyla ayni amaca hizmet eden\n";
-    o += ".NET assembly'leri elde edersiniz: dnSpy/ILSpy'da tipler, alanlar,\n";
-    o += "metodlar; [Address]/[Token]/[FieldOffset] attribute'lari ile.\n\n";
-    o += "Derleme (Windows, .NET Framework / Roslyn csc):\n";
-    o += "  build.bat                       (her image icin ayri DLL)\n\n";
-    o += "Elle derleme:\n";
-    o += "  csc /nologo /target:library /out:MyGame.dll _attributes.cs MyGame.dll.cs\n\n";
-    o += "dotnet SDK ile:\n";
-    o += "  her .cs icin ayri classlib projesi olusturup _attributes.cs ile derleyin.\n\n";
-    o += "Bilincli kisaltmalar:\n";
-    o += "  - metod govdele bos (stub)\n";
-    o += "  - enum degerleri 0..n (metadata default-values parse edilmez)\n";
-    o += "  - cozulemeyen tip referanslari object olur\n";
-    o += "  - generic tipler non-generic stub olarak cikar\n\n";
+    o += "DumperPro - DummyDll (kaynak stub + GERCEK managed DLL, Il2CppDumper paritesi)\n";
+    o += "======================================================================\n\n";
+    o += "Bu klasor iki cikti turu icerir:\n\n";
+    o += "1) GERCEK .NET assembly'ler (managed DLL, <Image>.dll):\n";
+    o += "   ECMA-335 yazici (AsmWriter) ile uretilmistir - PE + CLI + metadata\n";
+    o += "   (#Strings/#~) + IL ret-stub govdele. dnSpy/ILSpy/dotnet ile acilir:\n";
+    o += "   tipler, alanlar [FieldOffset], metodlar [Address]/[Token] attribute\n";
+    o += "   ile, enum sabit degerleri Constant tablosunda. Derleme GEREKMEZ.\n\n";
+    o += "2) Derlenebilir C# kaynak dosyalari (ayni amaci kaynak duzeyinde\n";
+    o += "   sunan eski cikti; 1) tamamlanamayan senaryolar icin yedek):\n";
+    o += "   _attributes.cs + <Image>.cs + build.bat.\n\n";
+    o += "Bilincli kisaltmalar (1. gercek DLL - v1 kapsam, RESEARCH plani):\n";
+    o += "  - metod govdele ret-stub (adresler [Address] attribute'unda)\n";
+    o += "  - generic tipler (GENERICINST/VAR/MVAR/ARRAY/FNPTR) System.Object\n";
+    o += "    imzali yazilir; interface implements yazilmaz\n";
+    o += "  - enum sabitleri metadata-yalniz modda Constant tablosuna yazilmaz\n";
+    o += "    (Il2CppType elemType binary eslestirmesi gerektirir)\n";
+    o += "  - cozulemeyen tip referanslari System.Object TypeRef olur\n\n";
     o += "YASAL SINIR: Yalnizca sahibi olunan/lisansli yazilimin analizi icin.\n";
     o += "Cok oyunculu hile amacli kullanim kapsam disidir (README DISCLAIMER).\n";
     return o;
@@ -372,6 +374,11 @@ void Il2CppDummyDll::WriteOutputs(const Il2Metadata& meta, const Il2BinaryResult
         std::ofstream f(dllDir / "build.bat", std::ios::binary | std::ios::trunc);
         f << BuildBuildBat(imageFiles);
     }
+    // --- GERCEK managed DLL'ler (roadmap 2.2: Dummy DLL uretimi) ---
+    // ECMA-335 yazici; Il2CppType tablosu cozulebiliyorsa image basina
+    // <Image>.dll yazar (dnSpy/ILSpy ile acilir, derleme gerekmez).
+    const u32 dllCount = Il2CppAsmWriter::WriteDlls(meta, bin, binData, binSize, dllDir);
+    (void)dllCount;
     Log::Ok("DummyDll (kaynak stub) -> %s (%u image)", dllDir.string().c_str(), imageFiles.size());
 }
 

@@ -429,6 +429,36 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         out.params.push_back(std::move(pi));
     }
 
+    // ---- fieldDefaultValues (enum sabitleri; DummyDll Constant tablosu) ----
+    // il2cpp_field_default_value { i32 fieldIndex; i32 typeIndex; i32
+    // dataIndex; } (12 bayt, tum surumler). Deger baytlari
+    // fieldAndParamDefData blob'unda (cap 16 MB). fieldIndex metadata global
+    // alan indexidir; AsmWriter tip boyutunu binary Il2CppType'indan alir.
+    {
+        const u64 fvCount = (fieldDefaultValues.size > 0 && fieldDefaultValues.off < size)
+                            ? (u64)fieldDefaultValues.size / 12 : 0;
+        const u64 fvCap = std::min<u64>(fvCount, 1000000u);
+        const u64 defDataSize = (fieldAndParamDefData.size > 0 && fieldAndParamDefData.off < size)
+                                ? (u64)fieldAndParamDefData.size : 0;
+        const u64 defDataCap = std::min<u64>(defDataSize, 16ull * 1024 * 1024);
+        if (fvCount > 0 && defDataCap > 0) {
+            out.hasFieldDefaults = true;
+            out.fieldDefaultCount = (u32)std::min<u64>(fvCount, 0xFFFFFFFFu);
+            out.fieldDefaults.reserve((size_t)fvCap);
+            out.defaultValueData.assign(data + fieldAndParamDefData.off,
+                                        data + fieldAndParamDefData.off + defDataCap);
+            for (u64 i = 0; i < fvCap; i++) {
+                const u64 recOff = (u64)fieldDefaultValues.off + i * 12;
+                if (recOff + 12 > size) break;
+                Il2FieldDefault fv;
+                fv.fieldIndex = RdS32(data + recOff);
+                fv.typeIndex  = RdS32(data + recOff + 4);
+                fv.dataOffset = RdS32(data + recOff + 8);
+                out.fieldDefaults.push_back(fv);
+            }
+        }
+    }
+
     // ---- metadataUsages (yalnizca metadata v19..24.5) --------------------------------------
     // Il2CppDumper Metadata.cs ProcessingMetadataUsage ile ayni akis:
     // list'ler pair dizisine gruplar; her pair (destinationIndex, encodedSourceIndex)

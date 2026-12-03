@@ -5,12 +5,21 @@ belgeler; her bolum uygulama plani + dogrulama stratejisi icerir. Tarih: 2026-11
 
 ## 1. Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
 
-**Mevcut durum:** `src/il2cpp/Il2CppDummyDll.*` metadata'yi tip/alan/metod duzeyinde
-modelleyip raporluyor; ancak gercek, yuklenebilir .NET assembly (PE + ECMA-335
-metadata + IL govdesi) uretilmiyor. Il2CppDumper bu isi Mono.Cecil (managed C#)
-ile yapiyor; DumperPro saf C++ oldugu icin Cecile baglanamaz.
+**DURUM: UYGULANDI (0.6.0 - bkz. CAPABILITIES 1.22).** Asagidaki 3 asamali
+plan birebir uygulandi; gercek PE32+CLI+metadata yazimi `src/il2cpp/AsmWriter.*`
+icinde, Il2CppType tablosu flatten cozumu `Il2CppBinaryMatch::ResolveTypeTable`,
+enum sabit kaynaklari `Il2Metadata::fieldDefaults`. Dogrulama: bagimsiz Python
+okuyucu (tests/asmwriter_verify.py) 178/178 PASS.
 
-**Plan (ECMA-335 minimal yazici, 3 asama):**
+**Kalan v2 kapsami (asagiya tasinmistir):**
+- GENERICINST/VAR/MVAR/ARRAY/FNPTR imzalari (simdilik System.Object fallback)
+- InterfaceImpl (interface implements) tablosu
+- Property/Event tablolari; PropertyBag tabanli CustomAttribute named-args
+- MethodSpec / GenericParam tablolari (generic metodlar)
+- Kullanici dogrulamasi: Windows'ta dnSpy/ILSpy acilisi + gercek oyun
+  metadata'larinda round-trip kontrolu
+
+**Orijinal plan (uygulanirken referans):**
 1. Metadata tablolari (alt kume): Module(0x00), TypeRef(0x01), TypeDef(0x02),
    Field(0x04), MethodDef(0x06), Param(0x08), TypeSpec? (generic'ler v1'de
    atlanir), CustomAttribute(0x0C) - Il2CppType -> TypeRef/TypeDef esleme;

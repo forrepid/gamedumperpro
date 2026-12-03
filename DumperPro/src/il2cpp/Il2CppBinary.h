@@ -58,6 +58,31 @@ struct Il2MethodAddress {
     bool fromReloc = false;   // ELF RELATIVE relocation addend'i kullanildi
 };
 
+// ---------------------------------------------------------------------------
+// Il2CppType tablosunun duzlestirilmis (flatten) cozumu - DummyDll (ECMA-335
+// assembly yazicisi) ve imza uretimleri icin. Her Il2CppType icin:
+//   kind     : ELEMENT_TYPE_* kodu (ECMA II.23.1.16; il2cpp typeCode ile ayni
+//              sayilar: 0x08 I4, 0x0C R4, 0x11 VALUETYPE, 0x12 CLASS ...)
+//   byref    : Il2CppType.byref biti (imzada 0x10 prefix)
+//   pinned   : Il2CppType.pinned biti (imzada 0x45 prefix)
+//   inner    : PTR(0x0F)/SZARRAY(0x1D) ic tipin Il2CppType tablo indexi
+//              (cozulemezse -1)
+//   defIndex : CLASS/VALUETYPE icin eslesen meta.types indexi (isim eslesmesi;
+//              v<23 dogrudan TypeDefinitionIndex; v23+ klass name/ns eslemesi)
+//   name     : CLASS/VALUETYPE "Ns.Name" (defIndex bulunamazsa bile dolu)
+// GENERICINST(0x15)/VAR(0x13)/MVAR(0x1E)/ARRAY(0x14)/FNPTR(0x1B) yalnizca kind
+// ile cozulur; yazici tarafi bunlari System.Object fallback'e cevirir (RESEARCH
+// plani v1 kapsami: generic'ler v2).
+// ---------------------------------------------------------------------------
+struct Il2ResolvedType {
+    u8 kind = 0;
+    bool byref = false;
+    bool pinned = false;
+    i32 inner = -1;
+    i32 defIndex = -1;
+    std::string name;
+};
+
 // bir metadata image icin bulunan Il2CppCodeGenModule
 struct Il2ModuleMatch {
     u32 imageIndex = 0;
@@ -168,6 +193,13 @@ public:
     // "T<idx>" fallback doner (sessiz tahmin yok).
     static std::string ResolveTypeCSharpName(const Il2Metadata& meta, const Il2BinaryResult& bin,
                                              const u8* binData, size_t binSize, i32 typeIndex);
+
+    // Il2CppType tablosunun duzlestirilmis cozumu (Il2ResolvedType ust yorum).
+    // Gereksinim: Match() calismis (bin.valid + typesResolved), binData/binSize
+    // verilmis. Basarisizlikta false + out bos (sessiz tahmin yok).
+    static bool ResolveTypeTable(const Il2Metadata& meta, const Il2BinaryResult& bin,
+                                 const u8* binData, size_t binSize,
+                                 std::vector<Il2ResolvedType>& out);
 };
 
 } // namespace dumper

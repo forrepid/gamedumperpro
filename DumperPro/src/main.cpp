@@ -588,7 +588,7 @@ static int RunIl2CppLiveMode(const Options& opt) {
         rm.moduleBase = target.base;
         rm.moduleSize = target.size;
         rm.status = "il2cpp";
-        rm.artifacts = {"dump.cs", "script.json", "il2cpp_report.txt"};
+        rm.artifacts = {"dump.cs", "script.json", "il2cpp_report.txt", "DummyDll"};
         if (opt.json) rm.artifacts.push_back("gameassembly_live_raw.bin");
         if (WriteResultManifest(outDir / "result.json", rm))
             Log::Ok("result.json yazildi (web platform import manifesti, status=il2cpp)");
