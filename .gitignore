@@ -95,3 +95,4 @@ junk.bin
 DumperPro_Out/
 DumperPro/tests/tmp/
 DumperPro/build/
+/DumperPro/build-check/
