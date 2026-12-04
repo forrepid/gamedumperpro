@@ -70,9 +70,17 @@ struct Il2MethodAddress {
 //   defIndex : CLASS/VALUETYPE icin eslesen meta.types indexi (isim eslesmesi;
 //              v<23 dogrudan TypeDefinitionIndex; v23+ klass name/ns eslemesi)
 //   name     : CLASS/VALUETYPE "Ns.Name" (defIndex bulunamazsa bile dolu)
-// GENERICINST(0x15)/VAR(0x13)/MVAR(0x1E)/ARRAY(0x14)/FNPTR(0x1B) yalnizca kind
-// ile cozulur; yazici tarafi bunlari System.Object fallback'e cevirir (RESEARCH
-// plani v1 kapsami: generic'ler v2).
+// v2: GENERICINST/VAR/MVAR/ARRAY Artik COZULUR (FNPTR halen fallback):
+//   genDefIndex/genDefName : GENERICINST acik (open) tip tanimi (meta.types
+//                            eslemesi; v<23 dogrudan index, v23+ klass adindan)
+//   genArgs                : generic argumanlarin Il2CppType tablo indexleri
+//                            (Il2CppGenericInst.class_argv -> vaToIdx)
+//   varNum/mvar            : VAR(0x13)/MVAR(0x1E) ordinali - il2cpp VAR data
+//                            __genericParamIndex metadata genericParameters
+//                            tablosu INDEXIDIR; ordinal genericParameters[idx].num
+//                            (ordinal DEGIL - dump.cs "!N" notu ham index gosterir,
+//                            imza icin ordinal gerektirir). Cozulemezse -1.
+//   arrayInner/rank/sizes/loBounds : ARRAY(0x14) Il2CppArrayType cozumu
 // ---------------------------------------------------------------------------
 struct Il2ResolvedType {
     u8 kind = 0;
@@ -81,6 +89,16 @@ struct Il2ResolvedType {
     i32 inner = -1;
     i32 defIndex = -1;
     std::string name;
+    // v2
+    i32 genDefIndex = -1;
+    std::string genDefName;
+    std::vector<i32> genArgs;
+    i32 varNum = -1;
+    bool mvar = false;
+    u8 rank = 0;
+    i32 arrayInner = -1;
+    std::vector<i32> sizes;
+    std::vector<i32> loBounds;
 };
 
 // bir metadata image icin bulunan Il2CppCodeGenModule

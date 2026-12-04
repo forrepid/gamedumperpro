@@ -51,6 +51,7 @@ struct Il2MethodInfo {
     u16 iflags = 0;
     u16 slot = 0;
     u32 token = 0;
+    i32 genericContainerIndex = -1;  // genericContainers tablosu (v2: GenericParam)
 };
 
 struct Il2ParamInfo {
@@ -104,6 +105,56 @@ struct Il2TypeInfo {
     bool isEnum = false;
     bool isInterface = false;
     u32 token = 0;
+    // v2 (DummyDll AsmWriter): interface/property/event/generic baglari
+    i32 genericContainerIndex = -1;  // genericContainers tablosu (tip seviyesi)
+    u32 interfacesStart = 0;         // interfaces (TypeIndex[]) dizisi icine
+    u16 interfacesCount = 0;
+    u32 propertyStart = 0;           // properties tablosu icine
+    u32 eventStart = 0;              // events tablosu icine
+};
+
+// v2: DummyDll Property tablosu kaynaklari (Il2CppPropertyDefinition, 20B v24.1+
+// / 24B v<=24.0 - attrs@12 her iki duzende; token ofseti 0x54-onyuz sezgisiyle
+// dogrulanir, sessiz tahmin yok). get/set: GLOBAL metod indexleri.
+struct Il2PropertyInfo {
+    std::string name;
+    i32 get = -1;
+    i32 set = -1;
+    u32 attrs = 0;           // PropertyAttributes (ECMA)
+    u32 token = 0;
+};
+
+// v2: DummyDll Event tablosu kaynagi (Il2CppEventDefinition, 24B v24.1+
+// / 28B v<=24.0). typeIndex: binary Il2CppType tablosu indexi; add/remove/raise:
+// GLOBAL metod indexleri.
+struct Il2EventInfo {
+    std::string name;
+    i32 typeIndex = -1;
+    i32 add = -1;
+    i32 remove = -1;
+    i32 raise = -1;
+    u32 token = 0;
+};
+
+// v2: Il2CppGenericContainer (12B; tum surumler) - generic param sahibi.
+// ownerIndex: tip -> meta.types indexi; metod -> meta.methods indexi.
+// Sahip turu parse sonrasi post-pass ile kesinlestirilir (tip/metod kendi
+// genericContainerIndex'i ile eslesme; sessiz tahmin yok).
+struct Il2GenericContainer {
+    i32 ownerIndex = -1;
+    bool ownerIsMethod = false;
+    u32 paramStart = 0;
+    u16 paramCount = 0;
+};
+
+// v2: Il2CppGenericParameter (16B; tum surumler). num: VAR/MVAR imza ordinali
+// (ECMA II.23.2.12); il2cpp VAR data.__genericParamIndex BU tablonun indexidir
+// (ordinal DEGIL - ordinal buradan okunur).
+struct Il2GenericParameter {
+    i32 ownerIndex = -1;     // genericContainers indexi
+    std::string name;
+    u16 num = 0;
+    u16 flags = 0;           // GenericParameterAttributes (ECMA)
 };
 
 struct Il2Metadata {
@@ -117,6 +168,13 @@ struct Il2Metadata {
     std::vector<Il2FieldInfo> fields;
     std::vector<Il2MethodInfo> methods;
     std::vector<Il2ParamInfo> params;
+
+    // ---- v2 (DummyDll AsmWriter): interface/property/event/generic verileri
+    std::vector<i32> interfaceTypes;             // interfaces tablosu (TypeIndex[])
+    std::vector<Il2PropertyInfo> properties;
+    std::vector<Il2EventInfo> events;
+    std::vector<Il2GenericContainer> genericContainers;
+    std::vector<Il2GenericParameter> genericParameters;
 
     // ---- fieldDefaultValues (enum sabit degerleri) --------------------------
     // Il2CppDumper Metadata.cs GetFieldDefaultValueFromData ile ayni kaynak:

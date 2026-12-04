@@ -135,19 +135,29 @@ t_rsv, t_maj, t_min, heap_sizes, t_rsv2, valid_mask, sorted_mask = \
     struct.unpack_from("<IBBBBQQ", data, tso)
 check(valid_mask & (1 << 0) != 0, "ValidMask: Module biti")
 for bit, nm in [(1, "TypeRef"), (2, "TypeDef"), (4, "Field"), (6, "MethodDef"),
-                (8, "Param"), (10, "MemberRef"), (11, "Constant"),
-                (12, "CustomAttribute"), (23, "AssemblyRef")]:
+                (8, "Param"), (9, "InterfaceImpl"), (10, "MemberRef"),
+                (11, "Constant"), (12, "CustomAttribute"),
+                (18, "EventMap"), (19, "Event"), (20, "PropertyMap"),
+                (21, "Property"), (22, "MethodSemantics"), (23, "AssemblyRef"),
+                (42, "GenericParam")]:
     check(valid_mask & (1 << bit) != 0, "ValidMask: %s biti" % nm)
-check(sorted_mask == 0, "SortedMask 0 (sirali isaretsiz)")
+# SortedMask: sirali tablolar (InterfaceImpl/EventMap/PropertyMap/
+# MethodSemantics/GenericParam) mevcutsa bitleri set olmali
+exp_sorted = 0
+for b in (9, 18, 20, 22, 42):
+    if valid_mask & (1 << b):
+        exp_sorted |= 1 << b
+check(sorted_mask == exp_sorted, "SortedMask == 0x%X (sirali tablolar)" % exp_sorted)
 
 rows = {}
 p = tso + 24
-mask = valid_mask
 bit = 0
 order = []   # (bit, name)
 names = {0: "Module", 1: "TypeRef", 2: "TypeDef", 4: "Field", 6: "MethodDef",
-         8: "Param", 10: "MemberRef", 11: "Constant", 12: "CustomAttribute",
-         23: "AssemblyRef"}
+         8: "Param", 9: "InterfaceImpl", 10: "MemberRef", 11: "Constant",
+         12: "CustomAttribute", 18: "EventMap", 19: "Event", 20: "PropertyMap",
+         21: "Property", 22: "MethodSemantics", 23: "AssemblyRef",
+         42: "GenericParam"}
 for b in range(64):
     if valid_mask & (1 << b):
         order.append(b)
@@ -163,12 +173,23 @@ check(rows.get("TypeDef") == len(exp["typeDefs"]), "TypeDef rows == %d" % len(ex
 check(rows.get("Field") == exp["fieldRows"], "Field rows == %d" % exp["fieldRows"])
 check(rows.get("MethodDef") == exp["methodRows"], "MethodDef rows == %d" % exp["methodRows"])
 check(rows.get("Param") == exp["paramRows"], "Param rows == %d" % exp["paramRows"])
+check(rows.get("InterfaceImpl") == exp["interfaceImplRows"],
+      "InterfaceImpl rows == %d" % exp["interfaceImplRows"])
 check(rows.get("MemberRef") == exp["memberRefRows"], "MemberRef rows == %d" % exp["memberRefRows"])
 check(rows.get("Constant") == exp["constantRows"], "Constant rows == %d" % exp["constantRows"])
 check(rows.get("CustomAttribute") == exp["customAttrRows"],
       "CustomAttribute rows == %d" % exp["customAttrRows"])
+check(rows.get("EventMap") == exp["eventMapRows"], "EventMap rows == %d" % exp["eventMapRows"])
+check(rows.get("Event") == exp["eventRows"], "Event rows == %d" % exp["eventRows"])
+check(rows.get("PropertyMap") == exp["propertyMapRows"],
+      "PropertyMap rows == %d" % exp["propertyMapRows"])
+check(rows.get("Property") == exp["propertyRows"], "Property rows == %d" % exp["propertyRows"])
+check(rows.get("MethodSemantics") == exp["methodSemRows"],
+      "MethodSemantics rows == %d" % exp["methodSemRows"])
 check(rows.get("AssemblyRef") == exp["assemblyRefRows"],
       "AssemblyRef rows == %d" % exp["assemblyRefRows"])
+check(rows.get("GenericParam") == exp["genericParamRows"],
+      "GenericParam rows == %d" % exp["genericParamRows"])
 
 # ---------------------------------------------------------------------------
 # 4) satir akisi (bagimsiz genislik hesabi)
@@ -178,6 +199,10 @@ nFl = rows.get("Field", 0); nMd = rows.get("MethodDef", 0)
 nPr = rows.get("Param", 0); nMr = rows.get("MemberRef", 0)
 nCo = rows.get("Constant", 0); nCa = rows.get("CustomAttribute", 0)
 nAr = rows.get("AssemblyRef", 0)
+nIfc = rows.get("InterfaceImpl", 0)
+nGp = rows.get("GenericParam", 0)
+nEvt = rows.get("Event", 0); nPrp = rows.get("Property", 0)
+nMs = rows.get("MethodSemantics", 0)
 
 strW = 4 if (tss if "#Strings" in streams else 0) > 0xFFFF else 2
 blobW = 4 if (streams["#Blob"][1]) > 0xFFFF else 2
@@ -192,6 +217,12 @@ hasCstW = wcoded(max(nFl, nPr, 1), 2)
 hasCaW = wcoded(max(nMd, nFl, nTr, nTd, nPr, nMr, 1), 5)
 catW = wcoded(max(nMd, nMr, 1), 3)
 mrpW = wcoded(max(nTr, 1), 3)
+ifcClsW = wrid(nTd)
+gpOwnW = wcoded(max(nTd, nMd, 1), 1)
+hasSemW = wcoded(max(nPrp, nEvt, 1), 1)
+semMdW = wrid(nMd)
+pmLstW = wrid(nPrp)
+emLstW = wrid(nEvt)
 fW, mW, pW = wrid(nFl), wrid(nMd), wrid(nPr)
 
 def r16(q): return struct.unpack_from("<H", data, q)[0]
@@ -237,25 +268,35 @@ check(got_names == exp["typeDefs"], "TypeDef isimleri sirasi eslesiyor: %s" % st
 # --- Field ---
 field_names = []
 field_flags = []
+field_sigs = {}
 for _ in range(nFl):
     fl = r16(p); p += 2
     nm = get_string(rstr(p)); p += strW
-    p += blobW
+    sig = read_blob(rblob(p)); p += blobW
     field_names.append(nm)
     field_flags.append(fl)
+    field_sigs[nm] = list(sig)
 check(field_names == exp["fieldNames"], "Field isimleri sirasi eslesiyor")
 check(field_flags[0] == 0x0006, "attribute alan flag'i public (RVA)")
+for nm, expsig in exp["fieldSigs"].items():
+    check(field_sigs.get(nm) == expsig,
+          "Field sig %s == %s" % (nm, " ".join("%02X" % b for b in expsig)))
 
 # --- MethodDef ---
 methods = []
+method_sigs = {}
 for _ in range(nMd):
     rva = r32(p); p += 4
     impl = r16(p); p += 2
     fl = r16(p); p += 2
     nm = get_string(rstr(p)); p += strW
-    p += blobW
+    sig = read_blob(rblob(p)); p += blobW
     plist = struct.unpack_from("<" + ("H" if pW == 2 else "I"), data, p)[0]; p += pW
     methods.append({"name": nm, "rva": rva, "flags": fl, "impl": impl})
+    method_sigs[nm] = list(sig)
+for nm, expsig in exp["methodSigs"].items():
+    check(method_sigs.get(nm) == expsig,
+          "Method sig %s == %s" % (nm, " ".join("%02X" % b for b in expsig)))
 got_m = [m["name"] for m in methods]
 check(got_m == exp["methodNames"], "MethodDef isimleri sirasi eslesiyor")
 for m in methods:
@@ -278,6 +319,16 @@ check([nm for _, nm in param_names][:5] == ["RVA", "Offset", "VA", "Token", "Off
 check([(seq, nm) for (seq, nm) in param_names][:5] ==
       [(1, "RVA"), (2, "Offset"), (3, "VA"), (1, "Token"), (1, "Offset")],
       "Param Sequence metoda gore 1..n")
+
+# --- InterfaceImpl (v2) ---
+interface_impls = []
+for _ in range(nIfc):
+    cls = struct.unpack_from("<" + ("H" if ifcClsW == 2 else "I"), data, p)[0]; p += ifcClsW
+    ifc = struct.unpack_from("<" + ("H" if tdorW == 2 else "I"), data, p)[0]; p += tdorW
+    interface_impls.append((cls, ifc))
+check(interface_impls == [(exp["interfaceImpl"]["classRid"],
+                           exp["interfaceImpl"]["ifaceCoded"])],
+      "InterfaceImpl satirlari: %s" % str(interface_impls))
 
 # --- MemberRef ---
 member_refs = []
@@ -319,6 +370,50 @@ for _ in range(nCa):
 token_type_coded = (2 << 3) | 1   # TokenAttribute ctor: MethodDef RID 2
 addr_type_coded = (1 << 3) | 1
 fo_type_coded = (3 << 3) | 1
+
+# --- EventMap / Event / PropertyMap / Property / MethodSemantics (v2) ---
+event_maps = []
+for _ in range(rows.get("EventMap", 0)):
+    par = struct.unpack_from("<" + ("H" if ifcClsW == 2 else "I"), data, p)[0]; p += ifcClsW
+    lst = struct.unpack_from("<" + ("H" if emLstW == 2 else "I"), data, p)[0]; p += emLstW
+    event_maps.append((par, lst))
+events_tbl = []
+for _ in range(nEvt):
+    fl = r16(p); p += 2
+    nm = get_string(rstr(p)); p += strW
+    ty = struct.unpack_from("<" + ("H" if tdorW == 2 else "I"), data, p)[0]; p += tdorW
+    events_tbl.append((fl, nm, ty))
+check(event_maps == [(exp["event"]["mapParent"], exp["event"]["mapFirst"])],
+      "EventMap satiri: %s" % str(event_maps))
+check(events_tbl == [(exp["event"]["flags"], exp["event"]["name"],
+                      exp["event"]["typeCoded"])],
+      "Event satiri: %s" % str(events_tbl))
+
+property_maps = []
+for _ in range(rows.get("PropertyMap", 0)):
+    par = struct.unpack_from("<" + ("H" if ifcClsW == 2 else "I"), data, p)[0]; p += ifcClsW
+    lst = struct.unpack_from("<" + ("H" if pmLstW == 2 else "I"), data, p)[0]; p += pmLstW
+    property_maps.append((par, lst))
+property_tbl = []
+for _ in range(nPrp):
+    fl = r16(p); p += 2
+    nm = get_string(rstr(p)); p += strW
+    sig = read_blob(rblob(p)); p += blobW
+    property_tbl.append((fl, nm, list(sig)))
+check(property_maps == [(exp["property"]["mapParent"], exp["property"]["mapFirst"])],
+      "PropertyMap satiri: %s" % str(property_maps))
+check(property_tbl == [(exp["property"]["flags"], exp["property"]["name"],
+                        exp["property"]["sig"])],
+      "Property satiri: %s" % str(property_tbl))
+
+sems_tbl = []
+for _ in range(nMs):
+    sem = r16(p); p += 2
+    md = struct.unpack_from("<" + ("H" if semMdW == 2 else "I"), data, p)[0]; p += semMdW
+    assoc = struct.unpack_from("<" + ("H" if hasSemW == 2 else "I"), data, p)[0]; p += hasSemW
+    sems_tbl.append((sem, md, assoc))
+check(sems_tbl == [(s["sem"], s["method"], s["assoc"]) for s in exp["methodSems"]],
+      "MethodSemantics satirlari: %s" % str(sems_tbl))
 
 # TokenAttribute ctor MethodDef RID 2, ctor govdesi call MemberRef 2
 check(token_type_coded == attrs[0][1], "ilke CA type TokenAttribute ctor")
@@ -379,6 +474,16 @@ for _ in range(nAr):
     p += blobW  # hash
     ar_names.append(nm)
 check(ar_names == ["mscorlib.dll"], "AssemblyRef: mscorlib.dll")
+
+# --- GenericParam (v2) ---
+gp_tbl = []
+for _ in range(nGp):
+    num = r16(p); p += 2
+    fl = r16(p); p += 2
+    owner = struct.unpack_from("<" + ("H" if gpOwnW == 2 else "I"), data, p)[0]; p += gpOwnW
+    nm = get_string(rstr(p)); p += strW
+    gp_tbl.append({"num": num, "flags": fl, "owner": owner, "name": nm})
+check(gp_tbl == exp["genericParams"], "GenericParam satirlari: %s" % str(gp_tbl))
 
 # ---------------------------------------------------------------------------
 # 5) IL govde dogrulama

@@ -11,11 +11,26 @@ icinde, Il2CppType tablosu flatten cozumu `Il2CppBinaryMatch::ResolveTypeTable`,
 enum sabit kaynaklari `Il2Metadata::fieldDefaults`. Dogrulama: bagimsiz Python
 okuyucu (tests/asmwriter_verify.py) 178/178 PASS.
 
-**Kalan v2 kapsami (asagiya tasinmistir):**
-- GENERICINST/VAR/MVAR/ARRAY/FNPTR imzalari (simdilik System.Object fallback)
-- InterfaceImpl (interface implements) tablosu
-- Property/Event tablolari; PropertyBag tabanli CustomAttribute named-args
-- MethodSpec / GenericParam tablolari (generic metodlar)
+**v2 kapsami UYGULANDI (0.6.5):**
+- GENERICINST/VAR/MVAR/ARRAY imzalari COZULUYOR (GENERICINST: acik tip
+  TypeDefOrRef + GENRICINST + args; VAR/MVAR ordinali genericParameters[idx].num
+  - il2cpp VAR data tablo INDEXIDIR, ordinal degil; ARRAY: rank + sizes +
+  lobounds). FNPTR fallback olarak kald (il2cpp fnptr data semasi
+  belgelenmemis; sessiz yanlis imza yerine Object).
+- InterfaceImpl tablosu (interfaces TypeIndex[] -> DefOrRef coded).
+- GenericParam tablosu: tip + metod seviyesi (container sahibi post-pass
+  eslesmesiyle; Owner'a gore sirali).
+- Property/Event tablolari + MethodSemantics (Getter/Setter/AddOn/RemoveOn/
+  Fire; property sig getter donus tipi - il2cpp property def param tasimaz).
+- Dogrulama: 248/248 PASS (v2 imza bayt kontrolleri + yeni tablo satir
+  icerikleri); Regresyonlar: sig_shape 2/2, cdo/bp/fn harness, rsp fixture,
+  pak fixture 62/62, AXML e2e temiz.
+
+**Kalan (belgeli kisaltmalar + kullanici dogrulamasi):**
+- FNPTR imzalari (Object fallback)
+- Property sig param tipleri / indexed property param'lari
+- MethodSpec tablosu (generic metod CAGRILARI; tanimlar GenericParam ile
+  yazilir; binary methodSpecs taramasi script.json icin mevcut)
 - Kullanici dogrulamasi: Windows'ta dnSpy/ILSpy acilisi + gercek oyun
   metadata'larinda round-trip kontrolu
 

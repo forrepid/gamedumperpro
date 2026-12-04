@@ -145,6 +145,13 @@ struct BinaryView {
         ok = true;
         return Rd32(d + off);
     }
+    u64 ReadU64Va(u64 va, bool& ok) const {
+        ok = false;
+        u64 off = 0;
+        if (!MapVa(va, off) || off + 8 > sz) return 0;
+        ok = true;
+        return Rd64(d + off);
+    }
     std::string ReadCStrVa(u64 va, size_t cap = 160) const {
         u64 off = 0;
         if (!MapVa(va, off)) return "";
@@ -1525,8 +1532,116 @@ bool Il2CppBinaryMatch::ResolveTypeTable(const Il2Metadata& meta, const Il2Binar
                 break;
             }
             default:
-                rt.kind = (u8)type;   // primitive / GENERICINST / VAR / ARRAY ...
+                rt.kind = (u8)type;   // primitive
                 anyOk = true;
+                switch (type) {
+                    case 0x13: {    // VAR: data = genericParameters tablosu indexi
+                        const u64 gpIdx = (u32)dataVal;
+                        if (gpIdx < meta.genericParameters.size()) {
+                            rt.varNum = (i32)meta.genericParameters[(size_t)gpIdx].num;
+                            anyOk = true;
+                        }
+                        break;
+                    }
+                    case 0x1E: {    // MVAR: ayni; ordinal genericParameters[idx].num
+                        rt.mvar = true;
+                        const u64 gpIdx = (u32)dataVal;
+                        if (gpIdx < meta.genericParameters.size()) {
+                            rt.varNum = (i32)meta.genericParameters[(size_t)gpIdx].num;
+                            anyOk = true;
+                        }
+                        break;
+                    }
+                    case 0x15: {    // GENERICINST: Il2CppGenericClass{ type(+0),
+                                    //   context.class_inst(+8) }
+                        if (!dataVal || !v.InAny(dataVal)) break;
+                        bool tok = false, tor = false;
+                        const u64 openPtr = v.ReadPtrVa(dataVal, tok, tor);
+                        if (tok && openPtr) {
+                            // acik tip: v<23'te gc.Type slotu dogrudan
+                            // TypeDefinitionIndex'tir; v23+ Il2CppClass* (name
+                            // +0x10, ns +0x18) - CLASS/VALUETYPE cozumuyle ayni akis
+                            std::string openName;
+                            i32 openDef = -1;
+                            if (meta.version < 23) {
+                                const i64 idx = (i64)(i32)(u32)openPtr;
+                                if (idx >= 0 && (u64)idx < meta.types.size()) {
+                                    const Il2TypeInfo& t = meta.types[(size_t)idx];
+                                    openDef = (i32)idx;
+                                    openName = t.ns.empty() ? t.name : t.ns + "." + t.name;
+                                }
+                            } else if (v.InAny(openPtr)) {
+                                bool n1 = false;
+                                const u64 namePtr = v.ReadPtrVa(openPtr + 0x10, n1, tor);
+                                if (n1 && namePtr) {
+                                    const std::string nm = v.ReadCStrVa(namePtr);
+                                    const u64 nsPtr = v.ReadPtrVa(openPtr + 0x18, n1, tor);
+                                    const std::string ns = (n1 && nsPtr) ? v.ReadCStrVa(nsPtr) : "";
+                                    if (!nm.empty()) {
+                                        openName = ns.empty() ? nm : ns + "." + nm;
+                                        auto itn = typeByName.find(openName);
+                                        if (itn != typeByName.end()) openDef = (i32)itn->second;
+                                    }
+                                }
+                            }
+                            if (!openName.empty()) {
+                                rt.genDefIndex = openDef;
+                                rt.genDefName = openName;
+                                anyOk = true;
+                            }
+                        }
+                        const u64 instPtr = v.ReadPtrVa(dataVal + 8, tok, tor);
+                        if (tok && instPtr && v.InAny(instPtr)) {
+                            const u32 argc = v.ReadU32Va(instPtr, tok);
+                            if (tok && argc >= 1 && argc <= 16) {
+                                const u64 argvPtr = v.ReadPtrVa(instPtr + 8, tok, tor);
+                                if (tok && argvPtr) {
+                                    rt.genArgs.reserve(argc);
+                                    bool allOk = false;
+                                    for (u32 a = 0; a < argc; a++) {
+                                        const u64 argType = v.ReadPtrVa(argvPtr + (u64)a * v.ps, tok, tor);
+                                        i32 argIdx = -1;
+                                        if (tok && argType) {
+                                            auto itv = vaToIdx.find(argType);
+                                            if (itv != vaToIdx.end()) { argIdx = (i32)itv->second; allOk = true; }
+                                        }
+                                        rt.genArgs.push_back(argIdx);
+                                    }
+                                    if (allOk) anyOk = true;
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    case 0x14: {    // ARRAY: Il2CppArrayType{ Il2CppType* etype(+0),
+                                    //   u64 rank(+8), Il2CppArrayBounds* bounds(+0x10) }
+                        if (!dataVal || !v.InAny(dataVal)) break;
+                        bool tok = false, tor = false;
+                        const u64 etype = v.ReadPtrVa(dataVal, tok, tor);
+                        if (tok && etype) {
+                            auto itv = vaToIdx.find(etype);
+                            if (itv != vaToIdx.end()) rt.arrayInner = (i32)itv->second;
+                        }
+                        bool rok = false;
+                        const u32 r = v.ReadU32Va(dataVal + 8, rok);
+                        if (rok && r >= 1 && r <= 32) {
+                            rt.rank = (u8)r;
+                            const u64 boundsPtr = v.ReadPtrVa(dataVal + 0x10, tok, tor);
+                            if (tok && boundsPtr && v.InAny(boundsPtr)) {
+                                for (u32 b = 0; b < r; b++) {
+                                    const u64 sz = v.ReadU64Va(boundsPtr + (u64)b * 16, tok);
+                                    const u64 lo = tok ? v.ReadU64Va(boundsPtr + (u64)b * 16 + 8, tok) : 0;
+                                    if (sz <= 0x7FFFFFFFull) rt.sizes.push_back((i32)sz);
+                                    if (lo <= 0x7FFFFFFFull) rt.loBounds.push_back((i32)lo);
+                                }
+                            }
+                            anyOk = true;
+                        }
+                        break;
+                    }
+                    default:
+                        break;      // FNPTR(0x1B) ve digerleri: fallback (belgeli)
+                }
                 break;
         }
         out[k] = std::move(rt);

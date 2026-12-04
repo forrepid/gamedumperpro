@@ -131,6 +131,15 @@ struct ConstRow      { u8 type = 0; u32 parentCoded = 0; u32 valueBlob = 0; };
 struct CustomAttrRow { u32 parentCoded = 0; u32 typeCoded = 0; u32 valueBlob = 0; };
 struct AssemblyRefRow{ u32 nameIdx = 0; };
 
+// v2 tablo satirlari (ECMA II.22)
+struct InterfaceImplRow { u32 classRid = 0; u32 ifaceCoded = 0; };
+struct GenericParamRow  { u16 num = 0; u16 flags = 0; u32 ownerCoded = 0; u32 nameIdx = 0; };
+struct PropertyRow      { u16 flags = 0; u32 nameIdx = 0; u32 sigBlob = 0; };
+struct PropertyMapRow   { u32 parentRid = 0; u32 propFirstRow = 0; };
+struct EventRow         { u16 flags = 0; u32 nameIdx = 0; u32 typeCoded = 0; };
+struct EventMapRow      { u32 parentRid = 0; u32 evtFirstRow = 0; };
+struct MethodSemRow     { u16 sem = 0; u32 methodRid = 0; u32 assocCoded = 0; };
+
 u32 CodedWidth(u32 maxRid, int tagBits) {
     const u32 lim = (1u << (16 - tagBits)) - 1u;
     return maxRid <= lim ? 2u : 4u;
@@ -194,7 +203,17 @@ struct AsmCtx {
     std::vector<AssemblyRefRow> assemblyRefs;
     std::map<std::string, u32> asmRefByKey;
 
+    // v2 tablolari
+    std::vector<InterfaceImplRow> interfaceImpls;
+    std::vector<GenericParamRow> genericParams;
+    std::vector<PropertyRow> properties;
+    std::vector<PropertyMapRow> propertyMaps;
+    std::vector<EventRow> events;
+    std::vector<EventMapRow> eventMaps;
+    std::vector<MethodSemRow> methodSems;
+
     std::unordered_map<u32, u32> metaTiToRid;       // il2cpp tip idx -> TypeDef rid
+    std::unordered_map<u32, u32> metaMiToRid;       // il2cpp metod idx -> MethodDef rid
     std::unordered_map<u32, u32> fieldRidByMetaIdx; // meta field idx -> Field rid
     std::map<std::string, u32> uniqueTypeName;      // tip adi unique etme
 
@@ -323,8 +342,62 @@ struct AsmCtx {
                 WriteCompressed(sig, coded);
                 return;
             }
-            default:                                // GENERICINST/VAR/MVAR/ARRAY/FNPTR
-                sig.push_back(0x1C);                // v1: System.Object fallback
+            case 0x13:                              // VAR: ordinal (v2)
+                if (rt.varNum >= 0) {
+                    sig.push_back(0x13);
+                    WriteCompressed(sig, (u32)rt.varNum);
+                } else {
+                    sig.push_back(0x1C);            // ordinal cozulemedi -> fallback
+                }
+                return;
+            case 0x1E:                              // MVAR: ordinal (v2)
+                if (rt.varNum >= 0) {
+                    sig.push_back(0x1E);
+                    WriteCompressed(sig, (u32)rt.varNum);
+                } else {
+                    sig.push_back(0x1C);
+                }
+                return;
+            case 0x15: {                            // GENERICINST (II.23.2.12)
+                if (rt.genDefName.empty() || rt.genArgs.empty()) {
+                    sig.push_back(0x1C);            // cozulemedi -> fallback
+                    return;
+                }
+                sig.push_back(0x15);
+                WriteCompressed(sig, ResolveDefOrRef(rt.genDefIndex, rt.genDefName));
+                sig.push_back(0x0A);                // GENRICINST
+                WriteCompressed(sig, (u32)rt.genArgs.size());
+                for (i32 a : rt.genArgs) EmitTypeSig(sig, a, depth + 1);
+                return;
+            }
+            case 0x14: {                            // ARRAY (II.23.2.13)
+                if (rt.arrayInner < 0 || rt.rank == 0) {
+                    sig.push_back(0x1C);            // cozulemedi -> fallback
+                    return;
+                }
+                // negatif loBounds: compressed signed seme belirsiz -> tum
+                // boyut bilgisi dusurulur (numSizes=0/numLo=0 gecerli ARRAY sig)
+                bool negLo = false;
+                for (i32 lb : rt.loBounds) if (lb < 0) negLo = true;
+                sig.push_back(0x14);
+                EmitTypeSig(sig, rt.arrayInner, depth + 1);
+                WriteCompressed(sig, rt.rank);
+                if (negLo) {
+                    WriteCompressed(sig, 0u);
+                    WriteCompressed(sig, 0u);
+                    return;
+                }
+                u32 nSizes = 0, nLos = 0;
+                for (i32 s : rt.sizes) if (s != 0) nSizes++;
+                for (i32 lb : rt.loBounds) if (lb != 0) nLos++;
+                WriteCompressed(sig, nSizes);
+                for (i32 s : rt.sizes) if (s != 0) WriteCompressed(sig, (u32)s);
+                WriteCompressed(sig, nLos);
+                for (i32 lb : rt.loBounds) if (lb != 0) WriteCompressed(sig, (u32)lb);
+                return;
+            }
+            default:                                // FNPTR(0x1B) ve digerleri
+                sig.push_back(0x1C);                // fallback (belgeli kisalitma)
                 return;
         }
     }
@@ -566,6 +639,158 @@ void BuildImageTypes(AsmCtx& c) {
             }
             mr.sigBlob = c.MethodSig((mi.flags & 0x0010u) == 0, mi.returnTypeIndex, pIdxs);
             c.methods.push_back(mr);
+            c.metaMiToRid.emplace(g, (u32)c.methods.size());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6c-v2. InterfaceImpl (II.22.9): image tiplerinin interface'leri. interfaces
+// tablosu TypeIndex[] (meta.types indexi); ayni image -> TypeDef coded, baska
+// image -> AssemblyRef+TypeRef (ResolveDefOrRef ayni akis).
+// ---------------------------------------------------------------------------
+void BuildInterfaces(AsmCtx& c) {
+    for (u32 ti = c.tStart; ti < c.tEnd && ti < c.meta.types.size(); ti++) {
+        const Il2TypeInfo& t = c.meta.types[ti];
+        auto ridIt = c.metaTiToRid.find(ti);
+        if (ridIt == c.metaTiToRid.end()) continue;
+        for (u16 k = 0; k < t.interfacesCount; k++) {
+            const u64 gi = (u64)t.interfacesStart + k;
+            if (gi >= c.meta.interfaceTypes.size()) break;
+            const i32 ifaceDef = c.meta.interfaceTypes[(size_t)gi];
+            if (ifaceDef < 0 || (u64)ifaceDef >= c.meta.types.size()) continue;
+            const Il2TypeInfo& it = c.meta.types[(size_t)ifaceDef];
+            const std::string full = it.ns.empty() ? it.name : it.ns + "." + it.name;
+            const u32 coded = c.ResolveDefOrRef(ifaceDef, full);
+            c.interfaceImpls.push_back(InterfaceImplRow{ridIt->second, coded});
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6d-v2. GenericParam (II.22.20): tip + metod seviyesi generic parametreler.
+// Owner: TypeOrMethodDef coded (TypeDef=0, MethodDef=1). Siralama: Owner'a
+// gore artan (SerializeTables oncesi stable_sort edilir - Sorted biti).
+// ---------------------------------------------------------------------------
+void BuildGenericParams(AsmCtx& c) {
+    auto EmitContainer = [&](u32 ownerRid, bool isMethod,
+                             i32 gcIdx, const u32* errLine) {
+        (void)errLine;
+        if (gcIdx < 0 || (u64)gcIdx >= c.meta.genericContainers.size()) return;
+        const Il2GenericContainer& gc = c.meta.genericContainers[(size_t)gcIdx];
+        if (gc.ownerIsMethod != isMethod) return;      // sahip turu eslesmiyor
+        for (u16 p = 0; p < gc.paramCount; p++) {
+            const u64 gi = (u64)gc.paramStart + p;
+            if (gi >= c.meta.genericParameters.size()) break;
+            const Il2GenericParameter& gp = c.meta.genericParameters[(size_t)gi];
+            GenericParamRow r;
+            r.num = gp.num;
+            r.flags = gp.flags;
+            r.ownerCoded = (ownerRid << 2) | (isMethod ? 1u : 0u);
+            r.nameIdx = c.str.Put(AsmName(gp.name.empty()
+                ? (isMethod ? ("M" + std::to_string(gp.num))
+                            : ("T" + std::to_string(gp.num))) : gp.name));
+            c.genericParams.push_back(r);
+        }
+    };
+    for (u32 ti = c.tStart; ti < c.tEnd && ti < c.meta.types.size(); ti++) {
+        auto ridIt = c.metaTiToRid.find(ti);
+        if (ridIt == c.metaTiToRid.end()) continue;
+        EmitContainer(ridIt->second, false, c.meta.types[ti].genericContainerIndex, nullptr);
+    }
+    for (u32 i = 0; i < c.methods.size(); i++) {
+        const MethodRow& mr = c.methods[i];
+        if (mr.metaMethodIdx == 0xFFFFFFFFu) continue; // attribute ctor'lari
+        if (mr.metaMethodIdx >= c.meta.methods.size()) continue;
+        EmitContainer(i + 1, true,
+                      c.meta.methods[mr.metaMethodIdx].genericContainerIndex, nullptr);
+    }
+    if (c.genericParams.size() > 1) {
+        std::stable_sort(c.genericParams.begin(), c.genericParams.end(),
+                         [](const GenericParamRow& a, const GenericParamRow& b) {
+                             if (a.ownerCoded != b.ownerCoded) return a.ownerCoded < b.ownerCoded;
+                             return a.num < b.num;
+                         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6e-v2. Property/Event + MethodSemantics (II.22.15/17/18/19/21).
+// Property sig: 0x08 + getter donus tipi (il2cpp property def param tipleri
+// tasimaz - indexed property param'lari yazilmaz, belgeli).
+// MethodSemantics.Association: HasSemantics coded (Property=0, Event=1).
+// Semantics: Getter=0x0002 Setter=0x0001 AddOn=0x0008 RemoveOn=0x0010 Fire=0x0020.
+// ---------------------------------------------------------------------------
+void BuildPropertiesEvents(AsmCtx& c) {
+    for (u32 ti = c.tStart; ti < c.tEnd && ti < c.meta.types.size(); ti++) {
+        const Il2TypeInfo& t = c.meta.types[ti];
+        auto ridIt = c.metaTiToRid.find(ti);
+        if (ridIt == c.metaTiToRid.end()) continue;
+
+        if (t.propertyCount > 0) {
+            const u32 first = (u32)c.properties.size() + 1;
+            for (u16 k = 0; k < t.propertyCount; k++) {
+                const u64 gi = (u64)t.propertyStart + k;
+                if (gi >= c.meta.properties.size()) break;
+                const Il2PropertyInfo& pr = c.meta.properties[(size_t)gi];
+                PropertyRow row;
+                row.flags = (u16)pr.attrs;
+                row.nameIdx = c.str.Put(AsmName(pr.name.empty()
+                    ? ("prop_" + std::to_string(k)) : pr.name));
+                std::vector<u8> sig;
+                sig.push_back(0x08);
+                i32 retIdx = -1;
+                if (pr.get >= 0 && (u64)pr.get < c.meta.methods.size())
+                    retIdx = c.meta.methods[(size_t)pr.get].returnTypeIndex;
+                c.EmitTypeSig(sig, retIdx);
+                row.sigBlob = c.blob.Put(sig);
+                c.properties.push_back(row);
+                const u32 propRid = (u32)c.properties.size();
+                auto sem = [&](i32 m, u16 s) {
+                    if (m < 0 || (u64)m >= c.meta.methods.size()) return;
+                    auto mit = c.metaMiToRid.find((u32)m);
+                    if (mit == c.metaMiToRid.end()) return;   // baska image'in metodu
+                    c.methodSems.push_back(MethodSemRow{s, mit->second,
+                                                        (propRid << 1) | 0u});
+                };
+                sem(pr.get, 0x0002);                          // Getter
+                sem(pr.set, 0x0001);                          // Setter
+            }
+            c.propertyMaps.push_back(PropertyMapRow{ridIt->second, first});
+        }
+
+        if (t.eventCount > 0) {
+            const u32 first = (u32)c.events.size() + 1;
+            for (u16 k = 0; k < t.eventCount; k++) {
+                const u64 gi = (u64)t.eventStart + k;
+                if (gi >= c.meta.events.size()) break;
+                const Il2EventInfo& ev = c.meta.events[(size_t)gi];
+                EventRow row;
+                row.flags = 0;                                // il2cpp event attrs tasimaz
+                row.nameIdx = c.str.Put(AsmName(ev.name.empty()
+                    ? ("event_" + std::to_string(k)) : ev.name));
+                // EventType: binary Il2CppType tablosundan (cozulemezse null coded)
+                u32 typeCoded = 0;
+                if (ev.typeIndex >= 0 && (u32)ev.typeIndex < c.typeTable.size()) {
+                    const Il2ResolvedType& et = c.typeTable[(size_t)ev.typeIndex];
+                    if (et.kind == 0x11 || et.kind == 0x12)
+                        typeCoded = c.ResolveDefOrRef(et.defIndex, et.name);
+                }
+                row.typeCoded = typeCoded;
+                c.events.push_back(row);
+                const u32 evtRid = (u32)c.events.size();
+                auto sem = [&](i32 m, u16 s) {
+                    if (m < 0 || (u64)m >= c.meta.methods.size()) return;
+                    auto mit = c.metaMiToRid.find((u32)m);
+                    if (mit == c.metaMiToRid.end()) return;
+                    c.methodSems.push_back(MethodSemRow{s, mit->second,
+                                                        (evtRid << 1) | 1u});
+                };
+                sem(ev.add, 0x0008);                          // AddOn
+                sem(ev.remove, 0x0010);                       // RemoveOn
+                sem(ev.raise, 0x0020);                        // Fire
+            }
+            c.eventMaps.push_back(EventMapRow{ridIt->second, first});
         }
     }
 }
@@ -686,6 +911,13 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
     const u32 nCo = (u32)c.constants.size();
     const u32 nCa = (u32)c.customAttrs.size();
     const u32 nAr = (u32)c.assemblyRefs.size();
+    const u32 nIfc = (u32)c.interfaceImpls.size();
+    const u32 nGp  = (u32)c.genericParams.size();
+    const u32 nPm  = (u32)c.propertyMaps.size();
+    const u32 nPrp = (u32)c.properties.size();
+    const u32 nEm  = (u32)c.eventMaps.size();
+    const u32 nEvt = (u32)c.events.size();
+    const u32 nMs  = (u32)c.methodSems.size();
 
     // heap genislikleri
     const u32 strW = c.str.buf.size() > 0xFFFFu ? 4u : 2u;
@@ -699,8 +931,15 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
     const u32 hasCaW  = CodedWidth(std::max({nMd, nFl, nTyR, nTyD, nPr, nMr, 1u}), 5);
     const u32 catW    = CodedWidth(std::max({nMd, nMr, 1u}), 3);
     const u32 mrpW    = CodedWidth(std::max({nTyR, 1u}), 3);
+    // v2 coded genislikler
+    const u32 gpOwnW  = CodedWidth(std::max({nTyD, nMd, 1u}), 1);   // TypeOrMethodDef
+    const u32 hasSemW = CodedWidth(std::max({nPrp, nEvt, 1u}), 1);  // HasSemantics
+    const u32 ifcClsW = RidWidth(nTyD);                             // InterfaceImpl.Class
+    const u32 semMdW  = RidWidth(nMd);                              // MethodSemantics.Method
+    const u32 pmLstW  = RidWidth(nPrp);                             // PropertyMap.PropertyList
+    const u32 emLstW  = RidWidth(nEvt);                             // EventMap.EventList
 
-    // satir akisi (mask bit sirasi: 0,1,2,4,6,8,10,11,12,23)
+    // satir akisi (mask bit sirasi: 0,1,2,4,6,8,9,10,11,12,18,19,20,21,22,23,42)
     auto WStr = [&](std::vector<u8>& o, u32 off) { if (strW == 2) W16(o, (u16)off); else W32(o, off); };
     auto WBlb = [&](std::vector<u8>& o, u32 off) { if (blobW == 2) W16(o, (u16)off); else W32(o, off); };
     auto WGu  = [&](std::vector<u8>& o, u32 off) { if (guidW == 2) W16(o, (u16)off); else W32(o, off); };
@@ -753,6 +992,11 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
         W16(tables, r.seq);
         WStr(tables, r.nameIdx);
     }
+    // InterfaceImpl (0x09) - v2
+    for (const InterfaceImplRow& r : c.interfaceImpls) {
+        WR(tables, r.classRid, ifcClsW);
+        WC(tables, r.ifaceCoded, tdorW);
+    }
     // MemberRef (0x0A)
     for (const MemberRefRow& r : c.memberRefs) {
         WC(tables, r.parentCoded, mrpW);
@@ -772,6 +1016,34 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
         WC(tables, r.typeCoded, catW);
         WBlb(tables, r.valueBlob);
     }
+    // EventMap (0x12) - v2
+    for (const EventMapRow& r : c.eventMaps) {
+        WR(tables, r.parentRid, ifcClsW);
+        WR(tables, r.evtFirstRow, emLstW);
+    }
+    // Event (0x13) - v2
+    for (const EventRow& r : c.events) {
+        W16(tables, r.flags);
+        WStr(tables, r.nameIdx);
+        WC(tables, r.typeCoded, tdorW);
+    }
+    // PropertyMap (0x14) - v2
+    for (const PropertyMapRow& r : c.propertyMaps) {
+        WR(tables, r.parentRid, ifcClsW);
+        WR(tables, r.propFirstRow, pmLstW);
+    }
+    // Property (0x15) - v2
+    for (const PropertyRow& r : c.properties) {
+        W16(tables, r.flags);
+        WStr(tables, r.nameIdx);
+        WBlb(tables, r.sigBlob);
+    }
+    // MethodSemantics (0x16) - v2
+    for (const MethodSemRow& r : c.methodSems) {
+        W16(tables, r.sem);
+        WR(tables, r.methodRid, semMdW);
+        WC(tables, r.assocCoded, hasSemW);
+    }
     // AssemblyRef (0x23)
     for (const AssemblyRefRow& r : c.assemblyRefs) {
         W16(tables, 0); W16(tables, 0); W16(tables, 0); W16(tables, 0);
@@ -780,6 +1052,13 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
         WStr(tables, r.nameIdx);
         WStr(tables, 0);                             // Culture
         WBlb(tables, 0);                             // HashValue
+    }
+    // GenericParam (0x2A) - v2 (Owner'a gore sirali; BuildGenericParams sortlar)
+    for (const GenericParamRow& r : c.genericParams) {
+        W16(tables, r.num);
+        W16(tables, r.flags);
+        WC(tables, r.ownerCoded, gpOwnW);
+        WStr(tables, r.nameIdx);
     }
 
     // --- header (bastan doldur) ---
@@ -790,10 +1069,26 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
     if (nFl)      validMask |= 1ull << 4;
     if (nMd)      validMask |= 1ull << 6;
     if (nPr)      validMask |= 1ull << 8;
+    if (nIfc)     validMask |= 1ull << 9;
     if (nMr)      validMask |= 1ull << 10;
     if (nCo)      validMask |= 1ull << 11;
     if (nCa)      validMask |= 1ull << 12;
+    if (nEm)      validMask |= 1ull << 18;
+    if (nEvt)     validMask |= 1ull << 19;
+    if (nPm)      validMask |= 1ull << 20;
+    if (nPrp)     validMask |= 1ull << 21;
+    if (nMs)      validMask |= 1ull << 22;
     if (nAr)      validMask |= 1ull << 23;
+    if (nGp)      validMask |= 1ull << 42;
+    // SortedMask: sirali yazilan tablolar (ECMA II.22.3 - bizim emisyon
+    // sirasiyla garantili): InterfaceImpl(Class), EventMap(Parent),
+    // PropertyMap(Parent), MethodSemantics(Association), GenericParam(Owner)
+    u64 sortedMask = 0;
+    if (nIfc)     sortedMask |= 1ull << 9;
+    if (nEm)      sortedMask |= 1ull << 18;
+    if (nPm)      sortedMask |= 1ull << 20;
+    if (nMs)      sortedMask |= 1ull << 22;
+    if (nGp)      sortedMask |= 1ull << 42;
 
     std::vector<u8> hdr;
     W32(hdr, 0);                                     // Reserved
@@ -803,7 +1098,7 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
     W8(hdr, 0);                                      // Reserved
     // ValidMask (LE 8 bayt)
     for (int i = 0; i < 8; i++) hdr.push_back((u8)((validMask >> (8 * i)) & 0xFF));
-    for (int i = 0; i < 8; i++) hdr.push_back(0);    // SortedMask = 0
+    for (int i = 0; i < 8; i++) hdr.push_back((u8)((sortedMask >> (8 * i)) & 0xFF));
     auto wCount = [&](u32 n) { W32(hdr, n); };
     wCount(1);                                       // Module
     if (nTyR) wCount(nTyR);
@@ -811,10 +1106,17 @@ void SerializeTables(AsmCtx& c, std::vector<u8>& tables) {
     if (nFl)  wCount(nFl);
     if (nMd)  wCount(nMd);
     if (nPr)  wCount(nPr);
+    if (nIfc) wCount(nIfc);
     if (nMr)  wCount(nMr);
     if (nCo)  wCount(nCo);
     if (nCa)  wCount(nCa);
+    if (nEm)  wCount(nEm);
+    if (nEvt) wCount(nEvt);
+    if (nPm)  wCount(nPm);
+    if (nPrp) wCount(nPrp);
+    if (nMs)  wCount(nMs);
     if (nAr)  wCount(nAr);
+    if (nGp)  wCount(nGp);
 
     tables.insert(tables.begin(), hdr.begin(), hdr.end());
 }
@@ -1017,9 +1319,12 @@ bool Il2CppAsmWriter::BuildDll(const Il2Metadata& meta, const Il2BinaryResult& b
     const u32 mvidOff = guid.Put(c.mvid);
     if (mvidOff != 16u) { outLastError = "guid heap hizalama bozuk"; return false; }
 
-    // satirlar
+    // satir olusturma
     BuildAttributeTypes(c);
     BuildImageTypes(c);
+    BuildInterfaces(c);
+    BuildGenericParams(c);
+    BuildPropertiesEvents(c);
     BuildConstants(c);
     BuildCustomAttributes(c);
 

@@ -10,10 +10,11 @@
 // Cikti: image basina GERCEK, yuklenebilir .NET assembly (managed DLL):
 //   .text  : CLI header (IMAGE_COR20_HEADER 0x48) + IL ret-stub'lari +
 //            metadata root (BSJB) + #~ / #Strings / #US / #GUID / #Blob
-//   Tablolar (v1 alt kumesi):
+//   Tablolar (v2):
 //     Module(0x00) TypeRef(0x01) TypeDef(0x02) Field(0x04) MethodDef(0x06)
-//     Param(0x08) MemberRef(0x0A) Constant(0x0B) CustomAttribute(0x0C)
-//     AssemblyRef(0x23)
+//     Param(0x08) InterfaceImpl(0x09) MemberRef(0x0A) Constant(0x0B)
+//     CustomAttribute(0x0C) EventMap(0x12) Event(0x13) PropertyMap(0x14)
+//     Property(0x15) MethodSemantics(0x16) AssemblyRef(0x23) GenericParam(0x2A)
 //   Attribute'lar (Il2CppDumper DummyDll semasiyla ayni adlar/alanlar):
 //     [Address(RVA,Offset,VA)] [Token(Token)] [FieldOffset(Offset)]
 //     - her image'in kendi DLL'ine Il2CppDummyDll namespace'i altinda yazilir
@@ -21,12 +22,19 @@
 //     Il2CppType elemType (I1..U8/R4/R8); metadata-yalniz modda yazilmaz
 //     (sessiz tahmin yok).
 //
-// BILINCLI KISALTMALAR (RESEARCH plani v1 kapsami; v2'ye birakildi):
-//   - GENERICINST(0x15)/VAR(0x13)/MVAR(0x1E)/ARRAY(0x14)/FNPTR(0x1B) tipler
-//     imzada System.Object'e doner (kaynak stub davranisiyla tutarli)
-//   - interface implements (InterfaceImpl) yazilmaz
-//   - property/event tablolari yazilmaz; metod govdele ret-stub (adresler
-//     [Address] attribute'unda)
+// BILINCLI KISALTMALAR (v2 sonrasi kalan tek kisalitma):
+//   - FNPTR(0x1B) imzalari System.Object'e doner (il2cpp fnptr data semasi
+//     belgelenmemis - sessiz yanlis imza yerine belgeli fallback)
+//   - Property sig param tipleri yazilmaz (il2cpp property def param tasimaz;
+//     getter donus tipi yazilir)
+//   - metod govdele ret-stub (adresler [Address] attribute'unda)
+// v2 ILE GELENLER:
+//   - GENERICINST(0x15) gercek imza: acik tip TypeDefOrRef + GENRICINST + args
+//   - VAR(0x13)/MVAR(0x1E) ordinal imzalar (genericParameters[num])
+//   - ARRAY(0x14) imzasi: rank + sizes + loBounds (negatif loBound boyut bilgisini dusurur)
+//   - InterfaceImpl tablosu (tip interface'leri)
+//   - GenericParam tablosu (tip + metod seviyesi; Owner'a gore sirali)
+//   - Property/PropertyMap/Event/EventMap/MethodSemantics tablolari
 //
 // DOGRULAMA: tests/asmwriter_verify.py (bagimsiz Python okuyucu: PE + BSJB +
 // #~ satir akisi + coded-index tutarlilik + tablo icerik eslesmesi) +

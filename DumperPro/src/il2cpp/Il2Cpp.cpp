@@ -314,14 +314,14 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         const i32 parent    = nextI();         // parentIndex
         nextI();                               // elementTypeIndex
         if (verF <= 24.1) { nextI(); nextI(); }// rgctxStartIndex, rgctxCount
-        nextI();                               // genericContainerIndex
+        const i32 genericContainer = nextI();  // genericContainerIndex
         const u32 flags = Rd32(rec + f * 4); f++;
         const i32 fieldStart  = nextI();
         const i32 methodStart = nextI();
-        nextI();                               // eventStart
-        nextI();                               // propertyStart
+        const i32 eventStart  = nextI();
+        const i32 propertyStart = nextI();
         nextI();                               // nestedTypesStart
-        nextI();                               // interfacesStart
+        const i32 interfacesStart = nextI();
         nextI();                               // vtableStart
         nextI();                               // interfaceOffsetsStart
         const u16 methodCnt   = Rd16(rec + f * 4);
@@ -330,7 +330,10 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         const u16 fieldCnt    = Rd16(rec + f * 4);
         const u16 eventCnt    = Rd16(rec + f * 4 + 2);
         f += 1;                                // field+event cifti
-        f += 2;                               // nested/vtable/interfaces/ifoffset (4 u16 = 2 slot)
+        // nested/vtable/interfaces/ifoffset (4 u16 = 2 slot) - interfaces sayisi
+        // v2 icin gerekli (InterfaceImpl tablosu)
+        const u16 ifcCnt = Rd16(rec + f * 4 + 4);
+        f += 2;
         const u32 bitfield = Rd32(rec + f * 4); f++;
         u32 token = 0;
         if (rawVer >= 19) { token = Rd32(rec + f * 4); f++; }
@@ -350,6 +353,12 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         t.isEnum = ((bitfield >> 1) & 1u) != 0;
         t.isInterface = (flags & 0x20u) != 0;
         t.token = token;
+        // v2: interface/property/event/generic baglari
+        t.genericContainerIndex = genericContainer;
+        t.interfacesStart = (u32)std::max(interfacesStart, 0);
+        t.interfacesCount = ifcCnt;
+        t.propertyStart = (u32)std::max(propertyStart, 0);
+        t.eventStart = (u32)std::max(eventStart, 0);
         out.types.push_back(std::move(t));
     }
 
@@ -377,8 +386,9 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         const u32 nameIdx = Rd32(rec);
         mi.returnTypeIndex = RdS32(rec + 8);
         if (verF >= 31.0) {
-            // name,decl,ret,returnParamToken,paramStart,generic,token,flags,iflags,slot,pCount
+            // name,decl,ret,returnParamToken(12),paramStart(16),generic(20),token(24),flags,iflags,slot,pCount
             mi.parameterStart = RdS32(rec + 16);
+            mi.genericContainerIndex = RdS32(rec + 20);
             mi.token = Rd32(rec + 24);
             mi.flags = Rd16(rec + 28);
             mi.iflags = Rd16(rec + 30);
@@ -390,14 +400,16 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
             // methodIdx(24),invoker(28),dw(32),rgctxS(36),rgctxC(40),
             // token(44),flags(48 u16),iflags(50),slot(52),pCount(54)
             mi.parameterStart = RdS32(rec + 12);
+            mi.genericContainerIndex = RdS32(rec + 20);
             mi.token = Rd32(rec + 44);
             mi.flags = Rd16(rec + 48);
             mi.iflags = Rd16(rec + 50);
             mi.slot = Rd16(rec + 52);
             mi.parameterCount = Rd16(rec + 54);
         } else if (verF <= 24.1) {
-            // name,decl,ret,paramStart,generic,methodIdx,invoker,dw,rgctxS,rgctxC,token,flags...
+            // name,decl,ret,paramStart,generic(16),methodIdx,invoker,dw,rgctxS,rgctxC,token,flags...
             mi.parameterStart = RdS32(rec + 12);
+            mi.genericContainerIndex = RdS32(rec + 16);
             mi.token = Rd32(rec + 40);
             mi.flags = Rd16(rec + 44);
             mi.iflags = Rd16(rec + 46);
@@ -406,6 +418,7 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         } else { // v25-30 (0x20)
             // name,decl,ret,paramStart,generic,token,flags,iflags,slot,pCount
             mi.parameterStart = RdS32(rec + 12);
+            mi.genericContainerIndex = RdS32(rec + 16);
             mi.token = Rd32(rec + 20);
             mi.flags = Rd16(rec + 24);
             mi.iflags = Rd16(rec + 26);
@@ -427,6 +440,124 @@ bool Il2CppMetadataParser::Parse(const u8* data, size_t size, Il2Metadata& out) 
         pi.typeIndex = (verF <= 24.0) ? RdS32(rec + 12) : RdS32(rec + 8);
         pi.name = GetString(nameIdx);
         out.params.push_back(std::move(pi));
+    }
+
+    // ---- v2: interfaces (TypeIndex[] dizisi; InterfaceImpl kaynagi) ---------
+    {
+        const u64 ifcCount = (interfaces.size > 0 && interfaces.off < size)
+                             ? (u64)interfaces.size / 4 : 0;
+        const u64 ifcCap = std::min<u64>(ifcCount, 2000000u);
+        out.interfaceTypes.reserve((size_t)ifcCap);
+        for (u64 i = 0; i < ifcCap; i++) {
+            const u64 recOff = (u64)interfaces.off + i * 4;
+            if (recOff + 4 > size) break;
+            out.interfaceTypes.push_back(RdS32(data + recOff));
+        }
+    }
+
+    // ---- v2: properties (20B v24.1+ / 24B v<=24.0) ---------------------------
+    // Ortak on baytlar: name@0, get@4, set@8, attrs@12. Token ofseti surume
+    // gore degisir; token tablo belirtecidir (Property=0x54xxxxxx) - on-yuz
+    // kontroluyle dogrulanir (sessiz tahmin yok; eslesmezse token 0).
+    {
+        const u64 pCount = (properties.size > 0 && properties.off < size)
+                           ? (u64)properties.size / propDefSize : 0;
+        const u64 pCap = std::min<u64>(pCount, 2000000u);
+        out.properties.reserve((size_t)pCap);
+        for (u64 i = 0; i < pCap; i++) {
+            const u64 recOff = (u64)properties.off + i * propDefSize;
+            if (recOff + propDefSize > size) break;
+            const u8* rec = data + recOff;
+            Il2PropertyInfo pr;
+            pr.name = GetString(Rd32(rec));
+            pr.get  = RdS32(rec + 4);
+            pr.set  = RdS32(rec + 8);
+            pr.attrs = Rd32(rec + 12);
+            const u32 t16 = Rd32(rec + 16);
+            const u32 t20 = (propDefSize >= 20) ? Rd32(rec + 20) : 0u;
+            if ((t16 >> 24) == 0x54)      pr.token = t16;
+            else if ((t20 >> 24) == 0x54) pr.token = t20;
+            out.properties.push_back(std::move(pr));
+        }
+    }
+
+    // ---- v2: events (24B v24.1+ / 28B v<=24.0) --------------------------------
+    // name@0, type@4, add@8, remove@12, raise@16; token (Event=0x14xxxxxx)
+    // 20/24 ofsetlerinde on-yuz kontroluyle.
+    {
+        const u64 eCount = (events.size > 0 && events.off < size)
+                           ? (u64)events.size / eventDefSize : 0;
+        const u64 eCap = std::min<u64>(eCount, 2000000u);
+        out.events.reserve((size_t)eCap);
+        for (u64 i = 0; i < eCap; i++) {
+            const u64 recOff = (u64)events.off + i * eventDefSize;
+            if (recOff + eventDefSize > size) break;
+            const u8* rec = data + recOff;
+            Il2EventInfo ev;
+            ev.name = GetString(Rd32(rec));
+            ev.typeIndex = RdS32(rec + 4);
+            ev.add = RdS32(rec + 8);
+            ev.remove = RdS32(rec + 12);
+            ev.raise = RdS32(rec + 16);
+            const u32 t20 = Rd32(rec + 20);
+            const u32 t24 = (eventDefSize >= 24) ? Rd32(rec + 24) : 0u;
+            if ((t20 >> 24) == 0x14)      ev.token = t20;
+            else if ((t24 >> 24) == 0x14) ev.token = t24;
+            out.events.push_back(std::move(ev));
+        }
+    }
+
+    // ---- v2: genericContainers (12B) + genericParameters (16B) ----------------
+    {
+        const u64 gcCount = (genericContainers.size > 0 && genericContainers.off < size)
+                            ? (u64)genericContainers.size / 12 : 0;
+        const u64 gcCap = std::min<u64>(gcCount, 1000000u);
+        out.genericContainers.reserve((size_t)gcCap);
+        for (u64 i = 0; i < gcCap; i++) {
+            const u64 recOff = (u64)genericContainers.off + i * 12;
+            if (recOff + 12 > size) break;
+            const u8* rec = data + recOff;
+            Il2GenericContainer gc;
+            gc.ownerIndex = RdS32(rec);
+            gc.paramCount = (u16)std::min<u64>(std::max<i64>(RdS32(rec + 4), 0), 0xFFFFu);
+            gc.paramStart = (u32)std::max<i64>(RdS32(rec + 8), 0);
+            out.genericContainers.push_back(gc);
+        }
+        const u64 gpCount = (genericParameters.size > 0 && genericParameters.off < size)
+                            ? (u64)genericParameters.size / 16 : 0;
+        const u64 gpCap = std::min<u64>(gpCount, 2000000u);
+        out.genericParameters.reserve((size_t)gpCap);
+        for (u64 i = 0; i < gpCap; i++) {
+            const u64 recOff = (u64)genericParameters.off + i * 16;
+            if (recOff + 16 > size) break;
+            const u8* rec = data + recOff;
+            Il2GenericParameter gp;
+            gp.ownerIndex = RdS32(rec);
+            gp.name = GetString(Rd32(rec + 4));
+            gp.num = Rd16(rec + 12);            // constraintsStart i16 @8, count i16 @10
+            gp.flags = Rd16(rec + 14);
+            out.genericParameters.push_back(gp);
+        }
+        // sahip turu post-pass: container'lar tip/metod genericContainerIndex
+        // eslesmesinden kesinlestirilir (Il2CppGenericContainer.ownerIndex kendisi
+        // tip indexi de metod indexi de olabildigi icin dogrudan kullanilmaz).
+        for (size_t ci = 0; ci < out.genericContainers.size(); ci++) {
+            Il2GenericContainer& gc = out.genericContainers[ci];
+            bool matched = false;
+            for (const Il2TypeInfo& t : out.types) {
+                if (t.genericContainerIndex == (i32)ci && t.genericContainerIndex >= 0) {
+                    gc.ownerIsMethod = false; matched = true; break;
+                }
+            }
+            if (!matched) {
+                for (const Il2MethodInfo& m : out.methods) {
+                    if (m.genericContainerIndex == (i32)ci) {
+                        gc.ownerIsMethod = true; matched = true; break;
+                    }
+                }
+            }
+            (void)matched;
+        }
     }
 
     // ---- fieldDefaultValues (enum sabitleri; DummyDll Constant tablosu) ----
