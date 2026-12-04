@@ -56,6 +56,7 @@ struct Options {
     std::string moduleName;  // optional non-main module
     fs::path outDir;         // output dir
     fs::path iniPath = "games.ini";
+    std::string pakKeyHex;   // pak/utoc sifreli index AES anahtari (32 hex / 0x...)
     bool kernel = false;
     bool verbose = false;
     bool noSdk = false;
@@ -100,6 +101,9 @@ static void PrintUsage() {
         "  DumperPro.exe --file global-metadata.dat    Unity IL2CPP metadata dump\n"
         "  DumperPro.exe --file libUE4.so              static analysis: ELF + UE strings\n"
         "  DumperPro.exe --file base.vdex | base.odex  ART container (vdex/oat/cdex)\n"
+        "  DumperPro.exe --file oyun.pak               UE pak icerik listesi (FModel hizasi)\n"
+        "  DumperPro.exe --file global.utoc            IoStore TOC icerik listesi (.ucas verisi)\n"
+        "  DumperPro.exe --file oyun.pak --pakey 0x..  sifreli index icin AES anahtar\n"
         "  DumperPro.exe --device \"file://dump.bin\"    LeechCore device / dump file (docs/LEECH.md)\n"
         "  DumperPro.exe --rsp 127.0.0.1:5555          GDB gdbstub okuma katmani (Android emulatore ELF canli)\n"
         "  DumperPro.exe --serve                       local web upload mode (default port 8420)\n"
@@ -196,6 +200,7 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
             if (!o.pid) { err = "invalid --pid"; return false; }
         }
         else if (a == "--file") { std::string v; if (!next(v)) return false; o.file = v; }
+        else if (a == "--pakey") { if (!next(o.pakKeyHex)) return false; }
         else if (a == "--device") { if (!next(o.device)) return false; }
         else if (a == "--rsp")    { if (!next(o.rsp)) return false; }
         else if (a == "--metadata") { std::string v; if (!next(v)) return false; o.metadata = v; }
@@ -333,10 +338,25 @@ static bool SniffIsPe(const fs::path& file) {
     return in.gcount() >= 2 && b[0] == 'M' && b[1] == 'Z';
 }
 
-// PE olmayan dosyalar icin statik analiz hatti (apk/zip/elf/dex/il2cpp/oat/vdex)
-static int RunStaticFileMode(const Options& opt, const std::string& gameName) {
+// PE olmayan dosyalar icin statik analiz hatti (apk/zip/elf/dex/il2cpp/oat/vdex/pak/utoc)
+static int RunStaticFileMode(const Options& opt, const std::string& gameName, const Config& cfg) {
+    // pak/utoc AES anahtari: CLI --pakey > games.ini [game] pakey
+    std::vector<u8> aesKeyBuf;
+    const u8* aesKey = nullptr;
+    std::string keyHex = !opt.pakKeyHex.empty() ? opt.pakKeyHex : cfg.Get(gameName, "pakey");
+    if (!keyHex.empty()) {
+        u8 k[16];
+        if (PakLister::ParseAesKeyHex(keyHex, k)) {
+            aesKeyBuf.assign(k, k + 16);
+            aesKey = aesKeyBuf.data();
+            Log::Info("Paket index AES anahtari yuklendi (%s kaynagi)",
+                      opt.pakKeyHex.empty() ? "games.ini" : "--pakey");
+        } else {
+            Log::Warn("pakey gecersiz (32 hex / 0x... bekleniyor); sifreli index cozulmayacak");
+        }
+    }
     StaticReport rep;
-    if (!StaticAnalyzer::AnalyzeFile(opt.file, rep)) {
+    if (!StaticAnalyzer::AnalyzeFile(opt.file, rep, aesKey)) {
         FailWithHint("cannot read file: " + opt.file.string(),
                      "make sure the file exists and is under 2 GiB");
         return 2;
@@ -363,6 +383,37 @@ static int RunStaticFileMode(const Options& opt, const std::string& gameName) {
         jr << StaticAnalyzer::BuildJsonReport(rep, opt.file.filename().string(),
                                               (size_t)fs::file_size(opt.file, ec));
         Log::Ok("analysis_report.json written");
+    }
+
+    // UE paketleri (.pak/.utoc): ayri icerik listesi ciktilari (RESEARCH 5)
+    const std::string stem = opt.file.stem().string();
+    if (rep.pak && rep.pak->listedOk && rep.pak->footer.valid) {
+        const fs::path pkgTxt = outDir / (stem + "_packages.txt");
+        {
+            std::ofstream pf(pkgTxt, std::ios::binary | std::ios::trunc);
+            pf << PakLister::BuildPackagesTxt(*rep.pak);
+        }
+        Log::Ok("%s written (%u kayit)", pkgTxt.filename().string().c_str(),
+                (unsigned)rep.pak->entryCount);
+        if (opt.json) {
+            std::ofstream pj(outDir / (stem + "_packages.json"), std::ios::binary | std::ios::trunc);
+            pj << PakLister::BuildPakJson(*rep.pak, opt.file.filename().string());
+            Log::Ok("%s written", (stem + "_packages.json").c_str());
+        }
+    }
+    if (rep.utoc && rep.utoc->listedOk && rep.utoc->header.valid) {
+        const fs::path pkgTxt = outDir / (stem + "_packages.txt");
+        {
+            std::ofstream pf(pkgTxt, std::ios::binary | std::ios::trunc);
+            pf << PakLister::BuildPackagesTxt(*rep.utoc);
+        }
+        Log::Ok("%s written (%u kayit)", pkgTxt.filename().string().c_str(),
+                (unsigned)rep.utoc->fileCount);
+        if (opt.json) {
+            std::ofstream pj(outDir / (stem + "_packages.json"), std::ios::binary | std::ios::trunc);
+            pj << PakLister::BuildUtocJson(*rep.utoc, opt.file.filename().string());
+            Log::Ok("%s written", (stem + "_packages.json").c_str());
+        }
     }
 
     // IL2CPP metadata: tam ciktilar (dump.cs benzeri iskelet + JSON + literals)
@@ -1099,7 +1150,7 @@ int main(int argc, char** argv) {
         // PE olmayan dosyalar (apk/zip/so/dex) dogrudan statik analiz hattina girer
         if (!SniffIsPe(opt.file)) {
             Log::Info("Non-PE file: static analysis mode (apk/zip/elf/dex)");
-            return RunStaticFileMode(opt, gameName);
+            return RunStaticFileMode(opt, gameName, cfg);
         }
 
         reader = CreateFileReader(opt.file);

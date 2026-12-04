@@ -461,6 +461,58 @@ muhendisligi bilincli olarak reddedildi):
   qXfer:libraries-svr4 desteklemeyen stub'lar yalnizca ana modulu gorur
   (qOffsets fallback).
 
+### 1.24 UE paket konteynerleri: .pak/.utoc icerik listeleme (YENI - TAMAMLANDI)
+
+RESEARCH.md bolum 5'in uygulanmasi (roadmap 2.3): FModel hizasi YALNIZCA
+icerik listesi - asset acma/cozme acikca kapsam disi:
+- Yeni modul `src/file/PakLister.*` (AES-128 core dahil, yalnizca index
+  cozumu icin; ECB + CTR (IV12 + BE32 sayac, CUE4Parse CounterPrefixSize=12
+  kurali), bagimsiz mini core).
+- .pak: FPakInfo footer taramasi (magic 0x5A6F12E1; alan sirasi GUID(16) ->
+  EncryptedIndex(1) -> Magic -> Version -> IndexOffset -> IndexSize ->
+  IndexHash(20); aday footer boylari 24/44/61/93/125/157/189/221/222/225/262 -
+  v1-2/v3-6/v7/v8(1-4 ad)/v8a-v10-v11/v9/v14/v15 kapsami). v10+ primary index
+  (mount + fileCount + PathHashSeed + PathHashIndex/DirectoryIndex referanslari
+  + encodedPakEntries + non-encoded tam FPakEntry'ler) + directory index
+  (dizin/dosya + rel ofset; encoded FPakEntry bitfield'i UE DecodePakEntry
+  birebir: [0-5] blockSize/2048 (0x3f -> ayri u32), [22] encrypted, [23-28]
+  comp index, [29-31] 32-bit-guvenli alan bayraklari); v8- klasik index
+  (mount + path'ler + tam FPakEntry; v8 standart compIdx u8).
+- .utoc (IoStore Zen TOC): magic "-==--==--==--==-" (RESEARCH'teki eski
+  'TOCZ' tahmini kaynaklardan DUZELTILDI), header 144 bayt (CUE4Parse
+  FIoStoreTocHeader duzeni; UE5- ve UE6+ varyantlari), ChunkId 12 bayt
+  (id+idx+pad+type), OffsetAndLength 10 bayt (5+5 big-endian kisaltilmis
+  u64), perfect hash bolgeleri (v4/v5), compression block entry 12 bayt,
+  AES_CTR IV tablosu (v10+, implicit blockCount + indexed), comp adlari,
+  imza bolgesi (Signed), directory index agaci (FIoDirectoryIndexEntry 16B /
+  FIoFileIndexEntry 12B (UserData -> ChunkIds) + string tablo; child/sibling/
+  file zincirleri yigit ile gezilir - rekursiyon yok).
+- Sifreli index: pak EncryptedIndex + utoc Encrypted (ECB) AES anahtarla
+  cozulur (--pakey 32-hex > games.ini [game] pakey onceligi); anahtar yoksa
+  footer/TOC metasi raporlanir + "sifreli index" etiketi + liste YAZILMAZ
+  (sessiz bozuk cikti yok); blok-hizali olmayan sifreli index hata etiketi.
+- Ciktilar: rapor bolumleri (FOOTER/TOC HEADER/ICERIK/CHUNK ORNEGI) +
+  analysis_report.json "packages" ozet bloku + ayri `<stem>_packages.txt`
+  (kayit sayisi + ilk 512 yol) ve `--json` ile `<stem>_packages.json`
+  (cap 1024 kayit: path/offset/size/chunkType).
+- Turlar: UniFormat::SniffMagic'e "pak" (footer taramasi, son 300 bayt) ve
+  "utoc" (basta 16 bayt) eklendi; StaticAnalyzer'a iki yeni kind dali +
+  StaticReport'a pak/utoc tasima alanlari; --help ve README ornekleri.
+- Dogrulama: sentez uretici `tests/pak_fixture.py` ( UnrealPak yerlesimleri
+  birebir: v11 primary index + encoded 64-bit alanli entry'ler + non-encoded,
+  v8 klasik index, v11 sifreli (ECB; primary TAMAMI sifreli + blok-hizali
+  boyutlar - UE FAES davranisi), utoc (DirectoryIndex surumu, root/kardes/
+  cocuk agaci, 3 chunk tipi), utoc sifreli (ContainerEncryptionMethod=10),
+  bozuk footer) + CLI e2e: **62/62 PASS** (analysis_report.txt yollari,
+  analysis_report.json "packages" alanlari, packages.txt/json kayitlari,
+  offset/boyut dogrulamalari, anahtarsiz listedOk=false + packages.txt
+  YAZILMAZ kaniti). AES core dogrulamalari: FIPS-197 C.1 vektoru + openssl
+  (ECB encrypt/decrypt + CTR 48 bayt) birebir; tur-arasi state'ler
+  FIPS-197 C.1 ile tur-tur eslestirildi (ilk turda son tur ShiftRows yonu
+  ve InvCipher tur indeks kaymasi bulundu, duzeltildi).
+  Regresyonlar: tam motor derlemesi temiz (yalniz 2 onceden-var uyari),
+  rsp harness 32/32 PASS, AXML e2e 4 APK rc=0.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -516,9 +568,15 @@ muhendisligi bilincli olarak reddedildi):
 
 ### 2.3 Uzun vade
 - [ ] Kapali FName havuzlari icin sifir cozme/anahtardan cozme arastirmasi
+      (plan: RESEARCH.md bolum 3)
 - [ ] Surucu imzali yukleme paketi (kernel modulu icin sertifikali akis)
-- [ ] Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi; asset acma
-      kapsam disi kalir)
+      (plan: RESEARCH.md bolum 4)
+- [x] Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi; asset acma
+      kapsam disi kalir) - **TAMAMLANDI** (bkz. 1.24: PakLister modulu -
+      .pak footer/index taramasi + v10/v11 primary + directory index +
+      encoded/non-encoded FPakEntry; .utoc IoStore Zen TOC + directory index
+      agaci; sifreli index AES-ECB cozumu (--pakey/games.ini) + "sifreli
+      index" etiketi; sentez fixture 62/62 PASS)
 
 ---
 

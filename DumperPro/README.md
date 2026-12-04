@@ -224,6 +224,9 @@ DumperPro.exe --file Game-Shipping.exe      offline analysis of a PE file (.exe/
 DumperPro.exe --file global-metadata.dat    Unity IL2CPP metadata dump (v16..31)
 DumperPro.exe --file oyun.apk               static analysis: APK/ZIP/ELF/DEX/IL2CPP
 DumperPro.exe --file base.vdex              ART container report (vdex/oat/cdex)
+DumperPro.exe --file oyun.pak               UE .pak content listing (FModel-level, index only)
+DumperPro.exe --file global.utoc            IoStore TOC listing (.ucas data stays untouched)
+DumperPro.exe --file oyun.pak --pakey 0x..  AES key for encrypted pak index (or games.ini "pakey")
 DumperPro.exe --serve                       local web upload mode (http://127.0.0.1:8420)
 ```
 

@@ -86,6 +86,19 @@ imzasi zorunlu - test-signing yeterli olmadigini README'ye not ekle.
 
 ## 5. Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi)
 
+**DURUM: UYGULANDI (0.6.2 - bkz. CAPABILITIES 1.24).** Asagidaki plan
+birebir uygulandi: `src/file/PakLister.*` modulu (AES-128 core dahil),
+UniFormat::SniffMagic'e "pak"/"utoc" turlari, StaticAnalyzer iki yeni kind
+dali, `--pakey` CLI + games.ini `pakey` anahtari, `<stem>_packages.txt/json`
+ciktilari. Dogrulama: sentez uretici tests/pak_fixture.py + CLI e2e 62/62
+PASS (FIPS-197 C.1 + openssl AES karsilastirmalari dahil). Sinirlar: asset
+acma/cozme kapsam disi; utoc AES_CTR directory index CTR ile cozulur (IV12 +
+BE32 sayac), ECB paklerde sifreli index anahtar yoksa "sifreli index"
+etiketi ile raporlanir (sessiz bozuk cikti yok). Kaynak dogrulamasi: CUE4Parse
+(FPakInfo/FPakEntry/PakFileReader/FIoStoreTocHeader/FIoStoreTocResource/
+IoStoreReader) - RESEARCH'teki eski utoc magic tahmini ('TOCZ') kaynaklardan
+"-==--==--====-" (0x2D 0x3D ...) olarak DUZELTILDI.
+
 **Kapsam:** YALNIZCA liste (asset acma/cozme disi - FModel/kapsam disi degil).
 - .pak: EOF'ta footer (magic 0x5A6F12E1, v8/v9/v11), index ofseti + sifreli
   index desteği (anahtar games.ini'den); path-hash index yeterli (tam index

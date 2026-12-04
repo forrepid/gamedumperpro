@@ -467,7 +467,8 @@ void AnalyzePlainZip(ZipReader& zip, std::vector<std::string>& L) {
 } // namespace
 
 // ---------------------------------------------------------------------------
-StaticReport StaticAnalyzer::Analyze(const u8* data, size_t size, const std::string& fileName) {
+StaticReport StaticAnalyzer::Analyze(const u8* data, size_t size, const std::string& fileName,
+                                     const u8* aesKey) {
     StaticReport rep;
     std::vector<std::string> L;
     std::string errors;
@@ -938,6 +939,27 @@ StaticReport StaticAnalyzer::Analyze(const u8* data, size_t size, const std::str
         }
         L.push_back("");
     }
+    // ---- UE paketleri (.pak / .utoc) - yalnizca icerik listeleme ----
+    else if (magic == "pak" || magic == "utoc") {
+        rep.kind = magic;
+        if (magic == "pak") {
+            rep.pak = std::make_shared<PakInfo>();
+            if (PakLister::ParsePak(data, size, aesKey, *rep.pak)) {
+                rep.engine = "Unreal Engine (paket konteyneri)";
+                L.push_back(PakLister::BuildPakReport(*rep.pak, fileName));
+            } else {
+                errors += "! pak parse: " + rep.pak->lastError + "\n";
+            }
+        } else {
+            rep.utoc = std::make_shared<UtocInfo>();
+            if (PakLister::ParseUtoc(data, size, aesKey, *rep.utoc)) {
+                rep.engine = "Unreal Engine 5 (IoStore konteyneri)";
+                L.push_back(PakLister::BuildUtocReport(*rep.utoc, fileName));
+            } else {
+                errors += "! utoc parse: " + rep.utoc->lastError + "\n";
+            }
+        }
+    }
     // ---- OAT / VDEX / CDEX ----
     else if (magic == "oat" || magic == "vdex" || magic == "cdex") {
         rep.kind = magic;
@@ -976,6 +998,8 @@ StaticReport StaticAnalyzer::Analyze(const u8* data, size_t size, const std::str
         L.push_back("    script.json (IDA/Ghidra) ve tip tablosu cozumlu dump.cs yazildi.");
     if (rep.kind == "oat" || rep.kind == "vdex" || rep.kind == "cdex")
         L.push_back("  - ART konteynerleri temel header dogrulamasi ile raporlandi.");
+    if (rep.kind == "pak" || rep.kind == "utoc")
+        L.push_back("  - UE paketleri: yalnizca icerik listesi uretildi; asset acma/cozme kapsam disi (FModel hizasi).");
     L.push_back("  - Yasal sinirlar: yalnizca sahibi oldugunuz/analiz etmeye yetkili yazilimlar icin.");
 
     if (!errors.empty()) {
@@ -993,7 +1017,7 @@ StaticReport StaticAnalyzer::Analyze(const u8* data, size_t size, const std::str
     return rep;
 }
 
-bool StaticAnalyzer::AnalyzeFile(const fs::path& path, StaticReport& out) {
+bool StaticAnalyzer::AnalyzeFile(const fs::path& path, StaticReport& out, const u8* aesKey) {
     std::error_code ec;
     if (!fs::exists(path, ec) || ec) return false;
     const u64 sz = fs::file_size(path, ec);
@@ -1005,7 +1029,7 @@ bool StaticAnalyzer::AnalyzeFile(const fs::path& path, StaticReport& out) {
     in.read(reinterpret_cast<char*>(data.data()), (std::streamsize)sz);
     if ((u64)in.gcount() != sz) return false;
 
-    out = Analyze(data.data(), data.size(), path.filename().string());
+    out = Analyze(data.data(), data.size(), path.filename().string(), aesKey);
     return true;
 }
 
@@ -1120,6 +1144,29 @@ std::string StaticAnalyzer::BuildJsonReport(const StaticReport& rep, const std::
         for (size_t i = 0; i < rep.securityHints.size(); i++)
             j += (i ? ", " : "") + std::string("\"") + esc(rep.securityHints[i]) + "\"";
         j += "],\n";
+    }
+    if (rep.pak && rep.pak->valid) {
+        const PakInfo& p = *rep.pak;
+        j += "  \"packages\": { \"kind\": \"pak\", \"version\": " + std::to_string(p.footer.version) +
+             ", \"mountPoint\": \"" + esc(p.mountPoint) + "\"" +
+             ", \"fileCount\": " + std::to_string(p.fileCount) +
+             ", \"entryCount\": " + std::to_string(p.entryCount) +
+             ", \"entriesTotal\": " + std::to_string(p.entriesTotal) +
+             ", \"encryptedFileCount\": " + std::to_string(p.encryptedFileCount) +
+             ", \"encryptedIndex\": " + std::string(p.footer.encryptedIndex ? "true" : "false") +
+             ", \"keyUsed\": " + std::string(p.keyUsed ? "true" : "false") +
+             ", \"listedOk\": " + std::string(p.listedOk ? "true" : "false") + " },\n";
+    }
+    if (rep.utoc && rep.utoc->valid) {
+        const UtocInfo& u = *rep.utoc;
+        j += "  \"packages\": { \"kind\": \"utoc\", \"tocVersion\": " + std::to_string(u.header.version) +
+             ", \"tocVersionName\": \"" + esc(u.header.versionName) + "\"" +
+             ", \"containerId\": \"" + esc(u.header.containerId) + "\"" +
+             ", \"chunkCount\": " + std::to_string(u.chunkCount) +
+             ", \"fileCount\": " + std::to_string(u.fileCount) +
+             ", \"encryptionMethod\": \"" + esc(u.header.encryptionMethod) + "\"" +
+             ", \"keyUsed\": " + std::string(u.keyUsed ? "true" : "false") +
+             ", \"listedOk\": " + std::string(u.listedOk ? "true" : "false") + " },\n";
     }
     if (rep.il2cppMeta && rep.il2cppMeta->valid) {
         const Il2Metadata& m = *rep.il2cppMeta;

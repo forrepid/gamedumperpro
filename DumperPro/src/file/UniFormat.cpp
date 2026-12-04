@@ -7,6 +7,7 @@
 
 #include "file/UniFormat.h"
 #include "file/MachO.h"
+#include "file/PakLister.h"
 
 namespace dumper {
 
@@ -387,6 +388,10 @@ std::string UniFormat::SniffMagic(const u8* d, size_t sz) {
         const i32 ver = (i32)((u32)d[4] | ((u32)d[5] << 8) | ((u32)d[6] << 16) | ((u32)d[7] << 24));
         if (ver >= 16 && ver <= 31) return "il2cpp";
     }
+    // UE paketleri: .utoc (IoStore Zen TOC, basta "-==--==--==--==-") ve
+    // .pak (FPakInfo footer magic 0x5A6F12E1, son 300 bayt)
+    if (PakLister::LooksLikeUtoc(d, sz)) return "utoc";
+    if (PakLister::LooksLikePak(d, sz)) return "pak";
     return "unknown";
 }
 

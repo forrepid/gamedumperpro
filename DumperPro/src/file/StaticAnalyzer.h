@@ -15,13 +15,14 @@
 #pragma once
 #include "../framework.h"
 #include "file/UniFormat.h"
+#include "file/PakLister.h"
 #include "il2cpp/Il2Cpp.h"
 #include "il2cpp/Il2CppBinary.h"
 
 namespace dumper {
 
 struct StaticReport {
-    std::string kind;        // pe | elf | dex | apk | zip | oat | vdex | cdex | il2cpp | macho | macho-fat | unknown
+    std::string kind;        // pe | elf | dex | apk | zip | oat | vdex | cdex | il2cpp | macho | macho-fat | pak | utoc | unknown
     std::string engine;      // UE4 | UE5 | Unity (IL2CPP) | ...
     std::string engineVersion;
     std::string text;        // full report (Turkish)
@@ -72,6 +73,9 @@ struct StaticReport {
     std::vector<std::string> machoExports;     // export trie isimleri (cap 64)
     std::vector<std::string> machoLibs;        // LC_LOAD_DYLIB (cap 48)
     std::vector<std::string> machoFatArchs;    // "arm64 0x..+0x.."
+    // UE paketleri (.pak/.utoc) - sadece icerik listeleme (FModel hizasi)
+    std::shared_ptr<PakInfo> pak;              // kind == "pak"
+    std::shared_ptr<UtocInfo> utoc;            // kind == "utoc"
     // guvenlik/koruma ipuclari (anti-cheat dll, packer bolumleri...)
     std::vector<std::string> securityHints;
 };
@@ -79,10 +83,12 @@ struct StaticReport {
 class StaticAnalyzer {
 public:
     // Analyze raw bytes. fileName is used only for display/ini suggestion.
-    static StaticReport Analyze(const u8* data, size_t size, const std::string& fileName);
+    // aesKey: pak/utoc sifreli index icin AES-128 anahtari (16 bayt, opsiyonel)
+    static StaticReport Analyze(const u8* data, size_t size, const std::string& fileName,
+                                const u8* aesKey = nullptr);
 
     // convenience: load a file and analyze
-    static bool AnalyzeFile(const fs::path& path, StaticReport& out);
+    static bool AnalyzeFile(const fs::path& path, StaticReport& out, const u8* aesKey = nullptr);
 
     // makine-okur JSON ozeti (analysis_report.json; IL2CPP detaylari
     // il2cpp_metadata.json'dadir - burada yalnizca kind/engine/ozet)
