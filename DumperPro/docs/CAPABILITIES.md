@@ -684,6 +684,59 @@ dogrula ve projemize ekleyebilirmiyiz bak".
   ana modul ELF oldugundan UE dump hatti (PE bekler) Linux exe'sinde durur
   (ELF dump hatti oneri havuzu B-2).
 
+### 1.30 String/API xref ters indeks (YENI - TAMAMLANDI 0.6.7)
+
+Roadmap 2.4 B-5 + A-4 ("String xref modulu: tum .rdata dizelerinin referans
+edildigi fonksiyonlar (ters indeks JSON)" + "cagri grafigine xref tablosu:
+string->fonksiyon ve api->fonksiyon ters indeks + --graph-xref <sorgu>").
+
+- EKLENDI: `src/graph/Xref.{h,cpp}` - CallGraph fonksiyon keşfi uzerine
+  ucuz katman: (1) veri bolumlerinin (okunabilir + calistirilamaz) TAM dize
+  havuzu (ASCII >= 4 printable + UTF-16LE >= 4 karakter; kepen 32768 dize,
+  16 MiB/bolum); (2) tum fonksiyon govdesi lea/mov reg,[rip+disp32] hedef VA
+  taramasi -> dize havuzu eslesmesi -> (dize -> fonksiyon + site VA'ler)
+  ters kenari (CallGraph'in dugum-basina 8-dize kepenini asan referanslari da
+  yakalar); (3) api ters indeks: PE IAT kenar kind==2 + ELF PLT kenarlari
+  (E8/E9 -> plt node.apis[0]; PLT apilerinde slotVa=0 cakismasi node-VA
+  haritasiyla cozulur) -> api -> cagiranlar + site VA'leri.
+- CLI: `--graph-xref [metin]` - metin verilirse case-insensitive alt-dize
+  sorgusu (dize + api adlari, xref_query.txt olarak da yazilir); verilmezse
+  tam tablo dokumu. Ciktilar: `xref.txt` (Turkce), `xref.json` (VA'ler string
+  hex; refs[].sites dizisi), `xref.csv` (type,va,label,section_or_via,
+  ref_func,ref_func_va,site). `--graph-max` kepenini paylasir.
+- Dogrulama: `tests/xref_harness.cpp` - graph_fixture.py fiksturleriyle
+  **44/44 PASS**: PE dize VA/entry+f_b referanslari (mov+lea rip), IAT slot
+  VA + cagiran eslesmesi (CreateFileW<-f_b, GetSystemTimeAsFileTime<-entry,
+  ExitProcess<-f_c), case-insensitive sorgu (dize + api), JSON/CSV/TXT sema;
+  ELF .rodata VA/func2 referansi + PLT exit<-func1 + site VA. CLI e2e
+  `--graph-xref "data.pak"` cikti dogrulandi.
+- Sinirlar (CallGraph ile ayni): disassembler yok (heuristic; data/
+  displacement yanlis-eslesmesi mumkun); x86 PE32 + AArch64 kenar taranmaz.
+
+### 1.31 Anti-cheat/packer koruma raporu genisletmesi (YENI - TAMAMLANDI 0.6.7)
+
+Roadmap 2.4 B-6 ("Anti-cheat/packer raporu genisletme: import tablosundan
+bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine").
+
+- `SecurityHintsFromImports` (StaticAnalyzer.cpp) genisletildi:
+  (1) bilinen anti-cheat listesi 5'ten 15'e: XIGNCODE3, nProtect GameGuard,
+  FACEIT, ESEA, mhyprot/HoYoKProtect, Tencent ACE, TenProtect, NetEase NEAC,
+  PunkBuster, FairFight (+ mevcut EAC/BattlEye/VAC/Ricochet/Vanguard);
+  (2) anti-debug API tespiti: IsDebuggerPresent/CheckRemoteDebuggerPresent/
+  NtQueryInformationProcess/NtSetInformationThread import isim taramasi;
+  (3) VMProtect/Themida koruma etiketleri import+dize taramasi.
+- `PackerHintFor` (PEFile.cpp) genisletildi: MPRESS, PECompact, FSG, UPack,
+  MEW, Obsidium, Boom, yoda's Crypter (mevcut VMProtect/Themida/UPX/ASPack/
+  Petite/NsPack/Enigma'ya ek); bolum entropisi satirlarinda "[YUKSEK]" +
+  packer ipucu olarak rapora akiyor (mevcut entropi hatti).
+- Web hizalamasi: `src/lib/analysis/engine.ts` ANTI_CHEAT marker listesine
+  PunkBuster/FairFight/NetEase NEAC + Anti-debug (API/string) imzalari
+  eklendi; web "Motor & Guvenlik" sekmesi (r.security.antiCheat) otomatik
+  yararlanir.
+- Dogrulama: derleme + mevcut regresyonlar (fn/cdo/sig_shape/bp) PASS -
+  StaticAnalyzer hatti degismeden genisletildi; yeni ipuclarinin UI/CLI
+  raporuna dustugu CLI e2e ile gozlendi.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -717,6 +770,13 @@ dogrula ve projemize ekleyebilirmiyiz bak".
 - [x] Windows-disi sistem API arastirmasi + ilk kod adimi (Linux
       /proc/<pid>/mem okuma katmani) - **TAMAMLANDI** (bkz. 1.29 +
       docs/CROSSPLATFORM.md)
+- [x] String/API xref ters indeks + `--graph-xref <sorgu>` (oneri havuzu
+      B-5 + A-4) - **TAMAMLANDI** (bkz. 1.30: veri bolumu tam dize havuzu +
+      rip-goreli referans taramasi + api ters indeks; xref.{txt,json,csv};
+      xref_harness 44/44 PASS)
+- [x] Anti-cheat/packer koruma raporu genisletmesi (oneri havuzu B-6) -
+      **TAMAMLANDI** (bkz. 1.31: 15 anti-cheat imzasi + anti-debug API
+      tespiti + genisletilmis packer bolum imzalari + web hizalamasi)
 
 ### 2.2 Orta vade
 - [x] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
@@ -779,7 +839,7 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | A-1 | `process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot hizlandirma | MemoryReader/LinuxProc | snapshot süresi dusus; B-1 (CROSSPLATFORM 5.3) |
 | A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) |
 | A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + 16-bit modrm E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam |
-| A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | "bu dizeyi kim kullanıyor" sorusu tek komut |
+| A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | web GUI olmadan da graf goruntuleme |
 | A-6 | DEX cagri grafigi: invoke-kind komutlari (0x6e..0x72) + method_ids cozumu | UniFormat/OatVdex | Android hattinda graf; ART hattiyla butunleme |
 | A-7 | UFunction cagri grafigi: functions.json'a callees (RF_Function markali) | ResultExport | UE semantik graf; web dumperpro sekmesine sasi |
@@ -793,8 +853,8 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta |
 | B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk |
 | B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | orta |
-| B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | yuksek |
-| B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | yuksek |
+| B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
+| B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | **TAMAMLANDI 0.6.7** (bkz. 1.31) |
 | B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk |
 | B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | orta |
 

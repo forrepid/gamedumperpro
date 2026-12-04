@@ -140,6 +140,9 @@ std::vector<std::string> ExtractWideStrings(const u8* d, size_t sz, size_t minCh
 }
 
 // --- YENI VERI TIPI: guvenlik/koruma ipuclari (import + bolum + string) ---
+// 0.6.7 (B-6): bilinen anti-cheat listesi genisletildi + anti-debug API
+// tespiti (import edilen fonksiyon adlari uzerinden) + packer bolum imzalari
+// PackerHintFor (PEFile) ile hizalandi.
 void SecurityHintsFromImports(const std::vector<PEImportDll>& imps, const std::vector<std::string>& strs,
                               std::vector<std::string>& out) {
     auto has = [&](const char* sub) {
@@ -149,20 +152,54 @@ void SecurityHintsFromImports(const std::vector<PEImportDll>& imps, const std::v
         }
         return false;
     };
+    // import edilen FONKSIYON adlarinda alt-dize aramasi (anti-debug vb.)
+    auto hasFunc = [&](std::initializer_list<const char*> names) {
+        for (const PEImportDll& x : imps) {
+            for (const std::string& f : x.funcs) {
+                const std::string low = str::Lower(f);
+                for (const char* n : names) {
+                    if (low.find(str::Lower(n)) != std::string::npos) return true;
+                }
+            }
+        }
+        return false;
+    };
     auto hasStr = [&](const char* sub) {
         for (const std::string& s : strs) {
             if (str::Lower(s).find(sub) != std::string::npos) return true;
         }
         return false;
     };
+    // --- anti-cheat (genisletilmis liste, 0.6.7) ---
     if (has("easyanticheat")) out.push_back("EasyAntiCheat (anti-cheat)");
-    if (has("battleye") || has("beservice")) out.push_back("BattlEye (anti-cheat)");
-    if (has("vac")) out.push_back("VAC izarlari");
+    if (has("battleye") || has("beservice") || has("bedaisy")) out.push_back("BattlEye (anti-cheat)");
+    if (has("vac")) out.push_back("VAC izleri");
     if (has("ricochet")) out.push_back("Ricochet (anti-cheat)");
     if (has("vgk") || has("vanguard")) out.push_back("Vanguard (anti-cheat)");
+    if (has("xigncode") || has("xhunter") || has("x2game")) out.push_back("XIGNCODE3 (anti-cheat)");
+    if (has("nprotect") || has("gamemon") || has("npgg")) out.push_back("nProtect GameGuard (anti-cheat)");
+    if (has("faceit")) out.push_back("FACEIT AC (anti-cheat)");
+    if (has("esea")) out.push_back("ESEA (anti-cheat)");
+    if (has("mhyprot") || has("hoyokprotect")) out.push_back("mhyprot/HoYoKProtect (anti-cheat)");
+    if (has("anticheatexpert") || has("sguard")) out.push_back("Tencent ACE (anti-cheat)");
+    if (has("tphelper") || has("tenprotect")) out.push_back("TenProtect (anti-cheat)");
+    if (has("neac")) out.push_back("NetEase NEAC (anti-cheat)");
+    if (has("punkbuster") || has("pnkbstr")) out.push_back("PunkBuster (anti-cheat)");
+    if (has("fairfight")) out.push_back("FairFight (anti-cheat)");
+    // anti-debug API'leri (import tablosu, 0.6.7)
+    if (hasFunc({"IsDebuggerPresent", "CheckRemoteDebuggerPresent"}))
+        out.push_back("Anti-debug API'leri (IsDebuggerPresent/CheckRemoteDebuggerPresent)");
+    if (hasFunc({"NtQueryInformationProcess"}))
+        out.push_back("Anti-debug API'leri (NtQueryInformationProcess)");
+    if (hasFunc({"NtSetInformationThread"}))
+        out.push_back("Thread-hide-from-debugger olasiligi (NtSetInformationThread)");
+    // --- DRM / platform ---
+    if (has("denuvo") || hasStr("denuvo")) out.push_back("Denuvo (DRM)");
+    if (hasStr("vmprotect") || has("vmp")) out.push_back("VMProtect (koruma)");
+    if (has("themida") || hasStr("themida")) out.push_back("Themida (koruma)");
+    // --- platform / grafik / runtime ---
     if (has("steam_api")) out.push_back("Steam API");
     if (has("eossdk") || has("epiconline")) out.push_back("Epic Online Services");
-    if (has("denuvo") || hasStr("denuvo")) out.push_back("Denuvo (DRM)");
     if (has("xinput")) out.push_back("XInput (gamepad)");
     if (has("d3d11") || has("d3d12") || has("d3d9")) out.push_back("DirectX (d3d)");
     if (has("vulkan")) out.push_back("Vulkan");

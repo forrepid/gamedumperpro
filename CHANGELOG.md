@@ -2,6 +2,43 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.6.7] — 2026-12-04
+
+### Eklendi — String/API xref ters indeks (`--graph-xref`) + anti-cheat/packer raporu genişletmesi
+
+**Neden:** Öneri havuzu 2.4'ün yüksek öncelikli açık maddeleri: B-5 ("String
+xref modülü: tüm .rdata dizelerinin referans edildiği fonksiyonlar — ters
+indeks JSON"), A-4 ("çagri grafigine xref tablosu: string→fonksiyon ve
+api→fonksiyon ters indeks + `--graph-xref <sorgu>`") ve B-6 ("anti-cheat/
+packer raporu genişletme: import tablosundan bilinen AC DLL imza listesi +
+entropy paket ipuçları rapor sekmesine").
+
+- **Yeni modül `src/graph/Xref.{h,cpp}`** (B-5 + A-4): CallGraph fonksiyon
+  keşfi üzerine ucuz katman — (1) veri bölümlerinin TAM dize havuzu
+  (ASCII ≥ 4 + UTF-16LE ≥ 4; 32768 dize / 16 MiB-bölüm kepeni), (2) tüm
+  fonksiyon gövdesi lea/mov reg,[rip+disp32] hedef-VA taraması → (dize →
+  referans veren fonksiyonlar + site VA'ler) ters kenarı (CallGraph'ın
+  düğüm-başına 8-dize kepenini aşan referanslar dahil), (3) API ters indeks:
+  PE IAT kenarları + ELF PLT kenarları (plt node VA ↔ api eşlemesi; PLT
+  apilerinde slotVa=0 çakışması böylece çözülür)
+- **CLI `--graph-xref [metin]`**: opsiyonel metinle case-insensitive alt-dize
+  sorgusu (dize + api adları; "bu dizeyi kim kullanıyor" tek komut) — çıktılar
+  `xref.{txt,json,csv}` (+ sorgu verildiyse `xref_query.txt`); `--graph-max`
+  kepenini paylaşır
+- **Anti-cheat/packer genişletmesi (B-6)**: `SecurityHintsFromImports` AC
+  listesi 5→15 (XIGNCODE3, nProtect GameGuard, FACEIT, ESEA, mhyprot,
+  Tencent ACE, TenProtect, NetEase NEAC, PunkBuster, FairFight) + anti-debug
+  API tespiti (IsDebuggerPresent / CheckRemoteDebuggerPresent /
+  NtQueryInformationProcess / NtSetInformationThread) + VMProtect/Themida
+  koruma etiketleri; `PackerHintFor` 8 yeni packer bölüm imzası (MPRESS,
+  PECompact, FSG, UPack, MEW, Obsidium, Boom, yoda); web `engine.ts`
+  ANTI_CHEAT marker listesi hizalandı
+- **Doğrulama**: `tests/xref_harness.cpp` **44/44 PASS** (PE: dize VA, entry
+  + f_b rip-referansları, IAT slot VA + çağıran eşleşmesi, case-insensitive
+  sorgu, JSON/CSV/TXT şema; ELF: .rodata VA + func2 referansı + PLT
+  exit←func1 + site VA); CLI e2e `--graph-xref "data.pak"`; regresyonlar
+  graph 60/60, proclinux 21/21, fn/cdo/sig_shape/bp + pak/axml e2e tümü PASS
+
 ## [0.6.6] — 2026-12-04
 
 ### Eklendi — Çağrı grafiği (`--graph`) + program akış izi (`--flow`) + Linux proses okuma

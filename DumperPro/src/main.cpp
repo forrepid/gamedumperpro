@@ -41,6 +41,7 @@
 #include "core/ModuleRegistry.h"
 #include "binfold/BinFold.h"
 #include "graph/CallGraph.h"
+#include "graph/Xref.h"
 
 #include <iostream>
 #include <ctime>
@@ -87,9 +88,11 @@ struct Options {
     fs::path bindiffB;                      //                (target)
     fs::path bindiffJson;                   // opsiyonel JSON ciktisi
 
-    // ---- graph/flow modu (cagri grafigi + akis izi, 0.6.6) ----
+    // ---- graph/flow/xref modu (cagri grafigi + akis izi + xref, 0.6.6/0.6.7) ----
     bool graph = false;                     // --graph: cagri grafigi (dot/json/csv/txt)
     bool flow = false;                      // --flow: acilis -> kapanis akis izi
+    bool xref = false;                      // --graph-xref: string/api ters indeks (B-5/A-4)
+    std::string xrefQuery;                  // --graph-xref sorgu metni (opsiyonel)
     int graphMax = 1500;                    // --graph-max: dugum kepeni
 };
 
@@ -116,6 +119,7 @@ static void PrintUsage() {
         "  DumperPro.exe --bindiff old.exe new.exe     binary diff: function GUIDs + similarity\n"
         "  DumperPro.exe --file oyun.exe --graph       cagri grafigi (dot/json/csv/txt)\n"
         "  DumperPro.exe --file oyun.exe --flow        program akis izi (acilis -> kapanis)\n"
+        "  DumperPro.exe --file oyun.exe --graph-xref Health   string/api xref sorgu\n"
         "  DumperPro.exe --file lib.so --graph --graph-max 4000  dugum kepeni ayari\n"
         "\n"
         "IL2CPP binary matching (Il2CppDumper second half):\n"
@@ -167,7 +171,12 @@ static void PrintUsage() {
         "                        DFS discovery order -> exit/fini paths, Turkish annotated\n"
         "                        (function/directory/string/call/computation notes);\n"
         "                        outputs flowtrace.{txt,json,dot} + callgraph.json\n"
-        "  --graph-max <n>       graph/flow node cap (default 1500)\n"
+        "  --graph-xref [metin]      string/api xref ters indeks from --file: tum veri\n"
+        "                        bolum dizeleri (ASCII+UTF-16) -> referans veren\n"
+        "                        fonksiyonlar (site VA ile) + api -> cagiranlar;\n"
+        "                        opsiyonel metin ile case-insensitive sorgu;\n"
+        "                        outputs xref.{txt,json,csv} (+ xref_query.txt)\n"
+        "  --graph-max <n>       graph/flow/xref node cap (default 1500)\n"
         "  --modules             list engine modules (registry) and exit\n"
         "  --list-processes      list running processes + engine hints (UE / Unity IL2CPP)\n"
         "  --deep                with --list-processes: verify UE version from live memory\n"
@@ -231,6 +240,11 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--bindiff-json") { std::string v; if (!next(v)) return false; o.bindiffJson = v; }
         else if (a == "--graph") { o.graph = true; }
         else if (a == "--flow") { o.flow = true; }
+        else if (a == "--graph-xref") {
+            o.xref = true;
+            // opsiyonel sorgu: sonraki arg '-' ile baslamiyorsa metin olarak al
+            if (i + 1 < argc && argv[i + 1][0] != '-') o.xrefQuery = argv[++i];
+        }
         else if (a == "--graph-max") {
             std::string v; if (!next(v)) return false;
             o.graphMax = std::atoi(v.c_str());
@@ -301,12 +315,13 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
     if (o.hex && !anyHexAction) { err = "--hex needs an action: --hex-view/--hex-code/--hex-binary/--hex-type/--hex-search/--hex-patch"; return false; }
     if (o.hexLive && modes != 1) { err = "--hex-live requires --process or --pid"; return false; }
     if (!o.hex && anyHexAction) { err = "hex actions require --hex"; return false; }
-    // ---- graph/flow dogrulamalari (0.6.6) ----
-    if (o.graph || o.flow) {
-        if (o.file.empty()) { err = "--graph/--flow requires --file <x64 PE veya ELF64>"; return false; }
-        if (o.graph && o.flow) { err = "use --graph or --flow, not both"; return false; }
-        if (o.hex) { err = "--graph/--flow cannot be combined with --hex"; return false; }
-        if (!o.metadata.empty()) { err = "--graph/--flow cannot be combined with --metadata"; return false; }
+    // ---- graph/flow/xref dogrulamalari (0.6.6/0.6.7) ----
+    if (o.graph || o.flow || o.xref) {
+        if (o.file.empty()) { err = "--graph/--flow/--graph-xref requires --file <x64 PE veya ELF64>"; return false; }
+        const int gmodes = (o.graph ? 1 : 0) + (o.flow ? 1 : 0) + (o.xref ? 1 : 0);
+        if (gmodes > 1) { err = "use --graph or --flow or --graph-xref, not more than one"; return false; }
+        if (o.hex) { err = "--graph/--flow/--graph-xref cannot be combined with --hex"; return false; }
+        if (!o.metadata.empty()) { err = "--graph/--flow/--graph-xref cannot be combined with --metadata"; return false; }
         if (!o.device.empty() || !o.rsp.empty() || !o.process.empty() || o.pid) {
             err = "--graph/--flow works on offline files only (--file)"; return false;
         }
@@ -1005,6 +1020,67 @@ static int RunFlowMode(const Options& opt) {
     return 0;
 }
 
+// --graph-xref modu: string/api xref ters indeks + sorgu (0.6.7; B-5 + A-4)
+// Ciktilar: xref.txt (Turkce), xref.json, xref.csv; sorgu verilirse sorgu
+// raporu da xref_query.txt olarak yazilir.
+// ---------------------------------------------------------------------------
+static int RunXrefMode(const Options& opt) {
+    Log::Banner("DumperPro - String/API Xref");
+
+    std::vector<u8> data;
+    std::string err;
+    if (!binfold::BinFold::LoadFile(opt.file, data, err)) {
+        FailWithHint(err, "check the file path and size (cap 1 GiB)");
+        return 2;
+    }
+    Log::Info("Dosya: %s (%s)", opt.file.string().c_str(), str::HumanSize(data.size()).c_str());
+
+    xref::XrefTable t;
+    t.file = opt.file.filename().string();
+    if (!xref::Xref::Build(data.data(), data.size(), (size_t)opt.graphMax, t)) {
+        FailWithHint("xref kurulamadi: " + t.err,
+                     "desteklenen formatlar: x64 PE (exe/dll/sys) ve ELF64 x86-64 (so)");
+        return 4;
+    }
+    Log::Info("Format: %s | arch: %s", t.format.c_str(), t.arch.c_str());
+    Log::Info("Fonksiyon: %zu | Dize: %zu | Api: %zu%s",
+              t.funcCount, t.strings.size(), t.apis.size(), t.truncated ? " [kepeni]" : "");
+
+    fs::path outDir = opt.outDir.empty()
+        ? fs::path("DumperPro_Out") / (str::SanitizeIdent(opt.file.stem().string()) + "_xref_" + TimeStampDir())
+        : opt.outDir;
+    std::error_code ec;
+    fs::create_directories(outDir, ec);
+
+    std::pair<const char*, std::string> files[] = {
+        {"xref.txt", xref::Xref::BuildTxt(t)},
+        {"xref.json", xref::Xref::BuildJson(t)},
+        {"xref.csv", xref::Xref::BuildCsv(t)},
+    };
+    for (const auto& [name, content] : files) {
+        const fs::path p = outDir / name;
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!out.good()) { FailWithHint("cannot write: " + p.string(), ""); return 2; }
+        out << content;
+        Log::Ok("Yazildi: %s", p.string().c_str());
+    }
+
+    if (!opt.xrefQuery.empty()) {
+        std::vector<xref::XrefHit> strHits, apiHits;
+        xref::Xref::Query(t, opt.xrefQuery, strHits, apiHits);
+        Log::Info("Sorgu \"%s\": %zu dize hit, %zu api hit",
+                  opt.xrefQuery.c_str(), strHits.size(), apiHits.size());
+        const std::string qtxt = xref::Xref::BuildTxtQuery(strHits, apiHits, t, opt.xrefQuery);
+        Log::Raw(qtxt);
+        const fs::path qp = outDir / "xref_query.txt";
+        std::ofstream qo(qp, std::ios::binary | std::ios::trunc);
+        if (qo.good()) { qo << qtxt; Log::Ok("Yazildi: %s", qp.string().c_str()); }
+    } else {
+        Log::Ok("Xref tamam (sorgu icin: --graph-xref <metin>)");
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------------------
 // --hex modu: live code/hex/byte/binary/AOB view-editor-save
 // ---------------------------------------------------------------------------
@@ -1242,12 +1318,15 @@ int main(int argc, char** argv) {
         return RunBindiffMode(opt);
     }
 
-    // ---- cagri grafigi / akis izi modu (0.6.6, yalniz --file) ----
+    // ---- cagri grafigi / akis izi / xref modu (0.6.6/0.6.7, yalniz --file) ----
     if (opt.graph) {
         return RunGraphMode(opt);
     }
     if (opt.flow) {
         return RunFlowMode(opt);
+    }
+    if (opt.xref) {
+        return RunXrefMode(opt);
     }
 
     // ---- hex modu: live code/hex/byte/binary/AOB view-editor-save ----

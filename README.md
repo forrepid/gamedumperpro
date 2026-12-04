@@ -168,6 +168,10 @@ DumperPro --file oyun.exe --graph          # API/bağlı yol/çağıran-çağrı
 DumperPro --file lib.so --flow             # açılış→kapanış sıralı, fonksiyon/dizin/string/çağrı/hesaplama açıklamalı
 DumperPro --file lib.so --graph --graph-max 4000
 
+# String/API xref ters indeks (0.6.7)
+DumperPro --file oyun.exe --graph-xref             # tüm veri dizesi + api -> çağıran fonksiyonlar (ters indeks; txt/json/csv)
+DumperPro --file oyun.exe --graph-xref Health      # case-insensitive sorgu: "bu dizeyi/api'yi kim kullanıyor" (site VA ile)
+
 # Linux canlı proses (0.6.6; /proc/<pid>/mem)
 DumperPro --list-processes                 # Linux'ta da çalışır (0.6.6)
 DumperPro --pid 1234 --hex --hex-view 0x400000

@@ -37,12 +37,16 @@ const ANTI_CHEAT: MarkerDef[] = [
   { name: "BattlEye", needles: ["BattlEye", "BEService", "bedaisy.sys"] },
   { name: "Riot Vanguard", needles: ["vgk.sys", "vgtray", "Vanguard"] },
   { name: "XIGNCODE3 (Wellbia)", needles: ["XIGNCODE", "x6.tcd", "xhunter1.sys"] },
-  { name: "nProtect GameGuard", needles: ["GameGuard", "nprotect", "npGameLib"] },
+  { name: "nProtect GameGuard", needles: ["GameGuard", "nprotect", "npGameLib", "npggNT"] },
   { name: "FACEIT AC", needles: ["faceitclient", "FACEIT_AC", "faceit"] },
   { name: "ESEA", needles: ["eseaclient"] },
   { name: "TenProtect (Tencent)", needles: ["TenProtect", "TPHelper"] },
   { name: "Tencent ACE", needles: ["AntiCheatExpert", "ACE-BASE.sys", "SGuard64"] },
   { name: "mhyprot (HoYoverse)", needles: ["mhyprot", "HoYoKProtect"] },
+  { name: "PunkBuster (Even Balance)", needles: ["PunkBuster", "PnkBstrA", "pbsvc"] },
+  { name: "FairFight (GameBlocks)", needles: ["FairFight", "GameBlocks"] },
+  { name: "NetEase NEAC", needles: ["NeacSafe", "neacclient", "NetEase Anti-Cheat"] },
+  { name: "Anti-debug (API/string)", needles: ["IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess"] },
 ];
 
 const DRM: MarkerDef[] = [

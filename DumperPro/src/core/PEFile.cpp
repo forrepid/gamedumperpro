@@ -312,6 +312,15 @@ std::string PackerHintFor(const std::string& lowerName) {
     if (lowerName.find("petite") != std::string::npos) return "Petite";
     if (lowerName.find(".nsp") != std::string::npos) return "NsPack";
     if (lowerName.find(".enigma") != std::string::npos) return "Enigma";
+    // 0.6.7 (B-6): genisletilmis packer imzalari
+    if (lowerName.find("mpress") != std::string::npos) return "MPRESS";
+    if (lowerName.find("pecompact") != std::string::npos) return "PECompact";
+    if (lowerName.find(".fsg") != std::string::npos) return "FSG";
+    if (lowerName.find("upack") != std::string::npos) return "UPack";
+    if (lowerName.find(".mew") != std::string::npos || lowerName.find("mew11") != std::string::npos) return "MEW";
+    if (lowerName.find("obsidium") != std::string::npos) return "Obsidium";
+    if (lowerName.find(".boom") != std::string::npos) return "Boom";
+    if (lowerName.find(".y0da") != std::string::npos) return "yoda's Crypter";
     return "";
 }
 
