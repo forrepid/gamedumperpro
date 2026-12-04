@@ -60,21 +60,31 @@ bool PEFile::Parse(const u8* data, size_t size, bool isMapped) {
     u16 optSize = Rd16(data, peOff + 20);
 
     bool pe32plus = Rd16(data, peOff + 24) == 0x20B;
-    if (!pe32plus) return false; // x64 only
+    // PE32 (0x10B, 32-bit x86) destegi (0.6.9, A-3): iki magic de parse edilir;
+    // farklar: ImageBase (PE32: u32 @+28, PE32+: u64 @+24), data dizinleri
+    // (PE32: @+96, PE32+: @+112), thunk/iat girdisi (PE32: 4 B, PE32+: 8 B).
+    const u16 optMagic = Rd16(data, peOff + 24);
+    if (optMagic != 0x20B && optMagic != 0x10B) return false;   // bilinmeyen magic
+    pe32plus_ = (optMagic == 0x20B);
+    (void)pe32plus;   // eski degisken yerine pe32plus_ kullanilir
 
-    // Optional header (PE32+): ImageBase at +24, SizeOfImage at +56
     u32 optOff = peOff + 24;
-    imgBase_        = Rd64(data, optOff + 24);
-    sizeImage_      = Rd32(data, optOff + 56);
-    sizeHeaders_    = Rd32(data, optOff + 60);
-    entryPointRva_  = Rd32(data, optOff + 16);   // AddressOfEntryPoint (akis izi icin, 0.6.6)
-
-    // data directories (PE32+): base at optOff + 112
-    exportDirRva_  = Rd32(data, optOff + 112);
-    exportDirSize_ = Rd32(data, optOff + 116);
+    entryPointRva_  = Rd32(data, optOff + 16);   // AddressOfEntryPoint (iki formda ayni ofset)
+    sizeImage_      = Rd32(data, optOff + 56);   // iki formda ayni ofset
+    sizeHeaders_    = Rd32(data, optOff + 60);   // iki formda ayni ofset
+    u32 dirBase = 0;
+    if (pe32plus_) {
+        imgBase_ = Rd64(data, optOff + 24);
+        dirBase = optOff + 112;   // PE32+ data dizinleri
+    } else {
+        imgBase_ = Rd32(data, optOff + 28);   // PE32: ImageBase u32 (BaseOfData +24 PE32-only)
+        dirBase = optOff + 96;    // PE32 data dizinleri
+    }
+    exportDirRva_  = Rd32(data, dirBase);
+    exportDirSize_ = Rd32(data, dirBase + 4);
     for (int i = 0; i < 16; i++) {
-        dataDirsRva_[i]  = Rd32(data, optOff + 112 + i * 8);
-        dataDirsSize_[i] = Rd32(data, optOff + 112 + i * 8 + 4);
+        dataDirsRva_[i]  = Rd32(data, dirBase + i * 8);
+        dataDirsSize_[i] = Rd32(data, dirBase + i * 8 + 4);
     }
 
     u32 secTable = optOff + optSize;
@@ -409,21 +419,25 @@ std::vector<PEImportDll> PEFile::Imports() const {
         if (dll.dllName.empty()) { dll.dllName = "?"; }
 
         // thunk tablosu: OriginalFirstThunk yoksa FirstThunk kullan
+        // girdi boyutu: PE32+ 8 B, PE32 4 B (0.6.9 A-3)
         u32 thunkRva = oftRva ? oftRva : ftRva;
         if (thunkRva) {
+            const u32 tsz = pe32plus_ ? 8 : 4;
             u32 tOff = RvaToOffset(thunkRva);
-            if (tOff != 0xFFFFFFFFu && tOff + 8 <= sz_) {
+            if (tOff != 0xFFFFFFFFu && tOff + tsz <= sz_) {
                 for (u32 j = 0; j < 0x8000; j++) {
-                    const size_t te = tOff + (size_t)j * 8;
-                    if (te + 8 > sz_) break;
-                    const u64 t = Rd64(d_, te);
+                    const size_t te = tOff + (size_t)j * tsz;
+                    if (te + tsz > sz_) break;
+                    const u64 t = pe32plus_ ? Rd64(d_, te) : (u64)Rd32(d_, te);
                     if (t == 0) break;
                     dll.funcCount++;
                     if (dll.funcs.size() < kMaxFuncsPerDll) {
                         // IAT slot RVA: her zaman FirstThunk (ftRva) tablosunda;
-                        // thunkRva=oftRva olsa bile cagri slotu ftRva + j*8'dedir (0.6.6)
-                        dll.iatRvas.push_back(ftRva + j * 8);
-                        if (t & 0x8000000000000000ull) {
+                        // thunkRva=oftRva olsa bile cagri slotu ftRva + j*tsz'dedir (0.6.6/0.6.9)
+                        dll.iatRvas.push_back(ftRva + j * tsz);
+                        const bool isOrd = pe32plus_ ? (t & 0x8000000000000000ull) != 0
+                                                     : (t & 0x80000000ull) != 0;
+                        if (isOrd) {
                             dll.funcs.push_back("Ordinal#" + std::to_string(t & 0xFFFFull));
                         } else {
                             u32 hnOff = RvaToOffset((u32)t);
@@ -577,24 +591,50 @@ std::vector<PETlsCallback> PEFile::TlsCallbacks() const {
     const u32 rva = dataDirsRva_[9];
     if (!rva) return out;
     u32 off = RvaToOffset(rva);
-    if (off == 0xFFFFFFFFu || off + 24 > sz_) return out;
+    if (off == 0xFFFFFFFFu) return out;
 
-    // IMAGE_TLS_DIRECTORY64: start(8) end(8) index(8) callbacks(8) zerofill(4) chars(4)
-    const u64 cbVa = Rd64(d_, off + 24);
-    if (!cbVa) return out;
-    if (cbVa < imgBase_) return out;
-    const u64 cbRva = cbVa - imgBase_;
-    u32 cbOff = RvaToOffset((u32)cbRva);
-    if (cbOff == 0xFFFFFFFFu) return out;
+    if (pe32plus_) {
+        // IMAGE_TLS_DIRECTORY64: start(8) end(8) index(8) callbacks(8) zerofill(4) chars(4)
+        if (off + 32 > sz_) return out;
+        const u64 cbVa = Rd64(d_, off + 24);
+        if (!cbVa) return out;
+        if (cbVa < imgBase_) return out;
+        const u64 cbRva = cbVa - imgBase_;
+        u32 cbOff = RvaToOffset((u32)cbRva);
+        if (cbOff == 0xFFFFFFFFu) return out;
+
+        for (u32 i = 0; i < 32; i++) {
+            const size_t e = cbOff + (size_t)i * 8;
+            if (e + 8 > sz_) break;
+            const u64 fnVa = Rd64(d_, e);
+            if (!fnVa) break;   // null-terminated
+            PETlsCallback cb;
+            cb.va = fnVa;
+            if (fnVa >= imgBase_) cb.rva = (u32)(fnVa - imgBase_);
+            if (const PESection* s = SectionAtRva(cb.rva)) cb.section = s->name;
+            out.push_back(std::move(cb));
+        }
+        return out;
+    }
+
+    // PE32 (x86): IMAGE_TLS_DIRECTORY32 - start(4) end(4) index(4) callbacks(4)
+    // zerofill(4) chars(4); callback dizisi 4 B VA girdileri (0.6.9 A-3)
+    if (off + 16 > sz_) return out;
+    const u32 cbVa32 = Rd32(d_, off + 12);
+    if (!cbVa32) return out;
+    if (cbVa32 < imgBase_) return out;
+    const u32 cbRva32 = cbVa32 - (u32)imgBase_;
+    u32 cbOff32 = RvaToOffset(cbRva32);
+    if (cbOff32 == 0xFFFFFFFFu) return out;
 
     for (u32 i = 0; i < 32; i++) {
-        const size_t e = cbOff + (size_t)i * 8;
-        if (e + 8 > sz_) break;
-        const u64 fnVa = Rd64(d_, e);
-        if (!fnVa) break;   // null-terminated
+        const size_t e = cbOff32 + (size_t)i * 4;
+        if (e + 4 > sz_) break;
+        const u32 fnVa32 = Rd32(d_, e);
+        if (!fnVa32) break;   // null-terminated
         PETlsCallback cb;
-        cb.va = fnVa;
-        if (fnVa >= imgBase_) cb.rva = (u32)(fnVa - imgBase_);
+        cb.va = fnVa32;
+        cb.rva = fnVa32;
         if (const PESection* s = SectionAtRva(cb.rva)) cb.section = s->name;
         out.push_back(std::move(cb));
     }

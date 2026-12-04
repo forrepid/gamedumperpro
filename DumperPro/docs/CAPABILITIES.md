@@ -796,6 +796,60 @@ Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti").
   3162 dynsym DT_HASH, runtime VA'li semboller); regresyonlar graph 60/60,
   xref 44/44, fn/cdo/sig_shape/bp + pak e2e PASS.
 
+### 1.33 PE32 (x86) destegi: PEFile + cagri grafigi + xref (YENI - TAMAMLANDI 0.6.9)
+
+Roadmap 2.4 oneri havuzu A-3 ("`--graph` icin PE32 (x86) destegi: PEFile x86
+parse + decoder-free E8 sayaci"). 0.6.6'dan beri cagri grafigi/akis izi/xref
+yalnizca PE32+ (x64) goruntuleri kabul ediyordu; PEFile::Parse() PE32 (0x10B)
+magic'i acikca reddediyordu. Bu tur ile eski 32-bit oyun exe'leri/dll'leri
+tum PE hattina girdi.
+
+**PEFile (temel katman):**
+
+- Parse() PE32 optional header (magic 0x10B) kabul eder: ImageBase u32 @+28,
+  data dizinleri @+96 (PE32+: u64 @+24, dizinler @+112); AddressOfEntryPoint
+  / SizeOfImage / SizeOfHeaders iki formda ayni ofset. Bilinmeyen magic hala
+  reddedilir.
+- Yeni erisimciler: `Machine()` (0x014C i386 / 0x8664 x64 / ...) +
+  `IsPe32Plus()` (0x20B | 0x10B ayrimi).
+- Imports(): thunk girdi boyutu mimariye gore (PE32: 4 B, PE32+: 8 B);
+  ordinal bayragi PE32'de 0x80000000, IAT slot RVA'leri ftRva + j*4.
+- TlsCallbacks(): IMAGE_TLS_DIRECTORY32 (alanlar 4 B, callback dizisi 4-B VA
+  girdileri) dali; PE64 dali ayni (okuma oncesi sinir denetimi de sikilesti).
+- Diger PE tuketicileri (export/debug dizini, entropy, Rich, VERSIONINFO)
+  format-notr; RTTI sekil taramasi x64 deseni kalir (x86'da bos donebilir,
+  guvenli).
+
+**CallGraph + akis izi (x86 dali):**
+
+- `out.arch = "x86"|"x64"`; format etiketi "PE x86 (E8 taramasi/.pdata, N
+  fonksiyon)".
+- Fonksiyon keşfi ayni: .pdata varsa kesin sinirlar (12-B RUNTIME_FUNCTION iki
+  formda ayni); x86 goruntulerinde genellikle yok -> exec bolumlerde E8 rel32
+  hedef taramasi (kodlama iki mimaride ayni).
+- IAT cagrisi: x86'da `FF 15 <disp32>` mutlak adrestir (RIP-goreci degil);
+  slot VA = disp32. (x64: siteVa + 6 + rel32.)
+- Dize referanslari x86 mutlak desenleri: `push imm32` (68, klasik dize
+  arg'i), `mov eax,[abs]` (A1), `lea/mov r32,[abs]` (8D/8B, mod=00 rm=101).
+- compute sayaci, akis izi fazlari (baslangic-oncesi TLS dahil), JSON/DOT/
+  CSV/TXT ciktilari ayni sema.
+
+**Xref (x86 dali):**
+
+- Fonksiyon govdesi dize-referans taramasi x86'da ayni mutlak desenlerle
+  (68/A1/8D/8B modrm05) calisir; veri bolumu dize havuzu mimari-notr.
+- IAT api ters indeksi: kenar kind==2 slot eslemesi x86 mutlak slotVA ile
+  dogru cozulur.
+
+**Dogrulama:** `tests/graph_fixture.py` yeni sentetik PE32 x86 fixture
+(graph_test32.dll + layout: .pdata YOK -> E8 taramasi yolu, 4-B thunk/IAT,
+FF 15 [abs] import cagrilari, push imm32 + mov eax,[abs] dize referanslari,
+imul compute); `tests/graph_harness.cpp` 60 -> 98 check (98/98 PASS):
+arch=x86, E8 taramasi fonksiyon keşfi, mutlak IAT slot VA'leri, dize
+icerikleri, akis izi giris->kapanis sirasi, x86 xref ters indeks + sorgu hit.
+Regresyonlar: xref 44/44, cdo/bp/fn PASS. Windows x86 PE'leri gercek
+makinede --graph/--flow ile dogrulanabilir (kullanici adimi).
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -849,6 +903,11 @@ Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti").
       (_mapped.so + elf_report.txt + result.json) + ParseElfMapped/
       ParseElfDynSymMapped (phdr + PT_DYNAMIC, DT_HASH/GNU_HASH); e2e sleep
       PIE exe 69 dynsym + libc.so 1.90 MB 3162 dynsym)
+- [x] Cagri grafigi/xref icin PE32 (x86) destegi (oneri havuzu A-3) -
+      **TAMAMLANDI** (bkz. 1.33: PEFile 0x10B magic + 4-B thunk/IAT +
+      TLS32; CallGraph x86 dali - FF 15 mutlak slot + push imm32/A1/8D/8B
+      dize ref'leri; Xref x86 dali; graph harness 60 -> 98 check 98/98
+      PASS, xref 44/44 regresyon)
 
 ### 2.2 Orta vade
 - [x] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
@@ -910,7 +969,7 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 |---|---|---|---|---|
 | A-1 | `process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot hizlandirma | MemoryReader/LinuxProc | snapshot süresi dusus; B-1 (CROSSPLATFORM 5.3) | **TAMAMLANDI 0.6.8** (bkz. 1.32-A1) |
 | A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) | **TAMAMLANDI 0.6.8** (bkz. 1.32-A2) |
-| A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + 16-bit modrm E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam |
+| A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + decoder-free E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam | **TAMAMLANDI 0.6.9** (bkz. 1.33) |
 | A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | web GUI olmadan da graf goruntuleme |
 | A-6 | DEX cagri grafigi: invoke-kind komutlari (0x6e..0x72) + method_ids cozumu | UniFormat/OatVdex | Android hattinda graf; ART hattiyla butunleme |

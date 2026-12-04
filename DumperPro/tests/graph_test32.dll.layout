@@ -1,0 +1,13 @@
+entry_rva=0x1000
+fa_rva=0x1050
+fb_rva=0x10A0
+fc_rva=0x1100
+iat0_rva=0x20A0
+iat1_rva=0x20A4
+iat2_rva=0x20A8
+str_rva=0x2000
+image_base=0x400000
+api0=kernel32.dll!GetSystemTimeAsFileTime
+api1=kernel32.dll!CreateFileW
+api2=kernel32.dll!ExitProcess
+str_text=C:\Games\data.pak

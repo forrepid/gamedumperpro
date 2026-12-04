@@ -7,6 +7,11 @@
 #                          GetSystemTimeAsFileTime/CreateFileW/ExitProcess) +
 #                          .rdata'da "C:\Games\data.pak" dizesi + imul (compute)
 #   graph_test.dll.layout: key=hex satirlari (harness dogrulama adresleri)
+#   graph_test32.dll     : sentetik PE32 x86 (0.6.9 A-3) - .pdata YOK (E8 taramasi
+#                          yolu), 4-B thunk/iat, mutlak adresli erisimler:
+#                          FF 15 [abs] import cagrisi + push imm32 / mov eax,[abs]
+#                          dize referanslari (0.6.9 A-3)
+#   graph_test32.dll.layout: ayni desen
 #   graph_test.so        : sentetik ELF64 x86-64 - .dynsym (func1/func2/exit UND)
 #                          + .plt + .rela.plt (GOT 0x3000 -> "exit") + .init_array
 #                          + .rodata dizesi
@@ -20,6 +25,7 @@
 #       src/core/PEFile.cpp src/file/UniFormat.cpp src/file/MachO.cpp \
 #       src/file/PakLister.cpp src/utils/Logger.cpp src/utils/Progress.cpp
 #   ./build/graph_harness tests/graph_test.dll tests/graph_test.dll.layout \
+#       tests/graph_test32.dll tests/graph_test32.dll.layout \
 #       tests/graph_test.so tests/graph_test.so.layout /tmp/graphharness
 # ============================================================================
 import os
@@ -319,8 +325,145 @@ def write_elf():
         f.write(layout)
     return path
 
+# ---------------------------------------------------------------------------
+# PE32 x86 fixture (0.6.9 A-3)
+# ---------------------------------------------------------------------------
+IMG_BASE32 = 0x400000
+
+# fonksiyon adresleri (RVA) - x64 fixture ile ayni desen, .pdata YOK
+RVA_ENTRY32 = 0x1000
+RVA_FA32    = 0x1050
+RVA_FB32    = 0x10A0
+RVA_FC32    = 0x1100
+RVA_STR32   = 0x2000          # "C:\Games\data.pak" (18 B -> 0x2012)
+RVA_DESC32  = 0x2020          # import descriptor (STR ile CAKISMA YOK; x64 deseni)
+# 0x2034..0x2047: null descriptor (TAMAMEN sifir kalmali - dll adi SONRA;
+# x64 fixture deseni: RVA_DLLNM=0x2048 notu ile ayni kural)
+RVA_DLLNM32 = 0x2048          # "kernel32.dll" (13 B -> 0x2055)
+RVA_N1_32   = 0x2058          # hint+name GetSystemTimeAsFileTime (26 B)
+RVA_N2_32   = 0x2072          # hint+name CreateFileW (14 B)
+RVA_N3_32   = 0x2080          # hint+name ExitProcess (14 B)
+RVA_INT32   = 0x2090          # OriginalFirstThunk array (4-B girdiler)
+RVA_IAT32   = 0x20A0          # FirstThunk array (slot0=0x20A0, slot1=0x20A4, slot2=0x20A8)
+
+def build_pe32_text():
+    # x86 govde: mutlak adresli erisimler. 0xCC dolgu; rel32/abs32 iceriginde
+    # 0xE8 bayti OLMAMALI (E8 taramasi fonksiyon keşfi icin) - RVA'lar buna
+    # gore secildi (rel: 0x4B/0xA6; abs: 0x90/0x94/0x98/0x00 0x20 0x40).
+    b = bytearray(b"\xCC" * 0x300)
+    def put(rva, data):
+        off = rva - 0x1000
+        b[off:off + len(data)] = data
+    iat0_abs = IMG_BASE32 + RVA_IAT32
+    iat1_abs = IMG_BASE32 + RVA_IAT32 + 4
+    iat2_abs = IMG_BASE32 + RVA_IAT32 + 8
+    str_abs  = IMG_BASE32 + RVA_STR32
+    # entry: call f_a; call [iat0]; push <str_abs>; ret  (x86 klasik dize arg'i)
+    put(RVA_ENTRY32, bytes([0xE8]) + rel32(RVA_ENTRY32 + 5, RVA_FA32) + bytes([
+        0xFF, 0x15]) + u32(iat0_abs) + bytes([
+        0x68]) + u32(str_abs) + bytes([
+        0xC3]))
+    # f_a: call f_b; call f_c; ret
+    put(RVA_FA32, bytes([0xE8]) + rel32(RVA_FA32 + 5, RVA_FB32) + bytes([
+        0xE8]) + rel32(RVA_FA32 + 10, RVA_FC32) + bytes([
+        0xC3]))
+    # f_b: mov eax,[str_abs] (A1); call [iat1]; imul x2 (compute); ret
+    put(RVA_FB32, bytes([0xA1]) + u32(str_abs) + bytes([
+        0xFF, 0x15]) + u32(iat1_abs) + bytes([
+        0x69, 0xC0, 0x05, 0x00, 0x00, 0x00,
+        0x6B, 0xC9, 0x03,
+        0xC3]))
+    # f_c: call [iat2]; xor eax,eax; ret
+    put(RVA_FC32, bytes([
+        0xFF, 0x15]) + u32(iat2_abs) + bytes([
+        0x31, 0xC0,
+        0xC3]))
+    return bytes(b)
+
+def build_pe32_rdata():
+    b = bytearray(0x300)
+    def put(rva, data):
+        off = rva - 0x2000
+        b[off:off + len(data)] = data
+    put(RVA_STR32, b"C:\\Games\\data.pak\x00")
+    put(RVA_DESC32, u32(RVA_INT32) + u32(0) + u32(0) + u32(RVA_DLLNM32) + u32(RVA_IAT32))
+    put(RVA_DESC32 + 20, u32(0) * 5)          # null terminator descriptor
+    put(RVA_DLLNM32, b"kernel32.dll\x00")
+    put(RVA_N1_32, b"\x00\x00" + b"GetSystemTimeAsFileTime\x00")
+    put(RVA_N2_32, b"\x00\x00" + b"CreateFileW\x00")
+    put(RVA_N3_32, b"\x00\x00" + b"ExitProcess\x00")
+    # PE32: 4-B thunk girdileri (ordinal flag 0x80000000, hint/name RVA low-31)
+    put(RVA_INT32, u32(RVA_N1_32) + u32(RVA_N2_32) + u32(RVA_N3_32) + u32(0))
+    put(RVA_IAT32, u32(RVA_N1_32) + u32(RVA_N2_32) + u32(RVA_N3_32) + u32(0))
+    return bytes(b)
+
+def build_pe32():
+    dos = bytearray(0x80)
+    dos[0:2] = b"MZ"
+    dos[0x3C:0x40] = u32(0x80)
+    pe = bytearray()
+    pe += dos
+    pe += b"PE\x00\x00"
+    # COFF: machine 0x014C (i386), 2 bolum, optSize 224 (PE32: 96 + 16*8)
+    coff = u16(0x014C) + u16(2) + u32(0) + u32(0) + u32(0) + u16(224) + u16(0x22)
+    pe += coff
+    # optional header PE32 (224 B): magic 0x10B; ImageBase u32 @+28; dirs @+96
+    opt = bytearray(224)
+    opt[0:2] = u16(0x10B)
+    opt[16:20] = u32(RVA_ENTRY32)          # AddressOfEntryPoint
+    opt[28:32] = u32(IMG_BASE32)           # ImageBase (PE32: u32)
+    opt[32:36] = u32(SEC_ALIGN)
+    opt[36:40] = u32(FILE_ALIGN)
+    opt[56:60] = u32(0x4000)               # SizeOfImage
+    opt[60:64] = u32(0x200)                # SizeOfHeaders
+    opt[92:96] = u32(16)                   # NumberOfRvaAndSizes (PE32 @+92)
+    dirs = [(0, 0)] * 16
+    dirs[1] = (RVA_DESC32, 0x28)           # import (exception dizini YOK -> E8 taramasi)
+    for i, (rva, sz) in enumerate(dirs):
+        opt[96 + i * 8:96 + i * 8 + 4] = u32(rva)
+        opt[96 + i * 8 + 4:96 + i * 8 + 8] = u32(sz)
+    pe += bytes(opt)
+    # section table: .text + .rdata (pdata yok)
+    def sec(name, vs, va, rawsz, rawoff, chars):
+        return (name.ljust(8, b"\x00")[:8] + u32(vs) + u32(va) + u32(rawsz) +
+                u32(rawoff) + u32(0) + u32(0) + u16(0) + u16(0) + u32(chars))
+    pe += sec(b".text", 0x300, 0x1000, 0x300, 0x400, 0x60000020)
+    pe += sec(b".rdata", 0x300, 0x2000, 0x300, 0x700, 0x40000040)
+    # raw data
+    pe = bytearray(pe)
+    pe += bytearray(0x400 - len(pe))
+    pe += build_pe32_text()
+    pe += bytearray(0x700 - len(pe))
+    pe += build_pe32_rdata()
+    return bytes(pe)
+
+def write_pe32():
+    path = os.path.join(HERE, "graph_test32.dll")
+    with open(path, "wb") as f:
+        f.write(build_pe32())
+    layout = "\n".join([
+        f"entry_rva=0x{RVA_ENTRY32:X}",
+        f"fa_rva=0x{RVA_FA32:X}",
+        f"fb_rva=0x{RVA_FB32:X}",
+        f"fc_rva=0x{RVA_FC32:X}",
+        f"iat0_rva=0x{RVA_IAT32:X}",
+        f"iat1_rva=0x{RVA_IAT32 + 4:X}",
+        f"iat2_rva=0x{RVA_IAT32 + 8:X}",
+        f"str_rva=0x{RVA_STR32:X}",
+        f"image_base=0x{IMG_BASE32:X}",
+        "api0=kernel32.dll!GetSystemTimeAsFileTime",
+        "api1=kernel32.dll!CreateFileW",
+        "api2=kernel32.dll!ExitProcess",
+        "str_text=C:\\Games\\data.pak",
+    ]) + "\n"
+    with open(os.path.join(HERE, "graph_test32.dll.layout"), "w") as f:
+        f.write(layout)
+    return path
+
 if __name__ == "__main__":
     p1 = write_pe()
-    p2 = write_elf()
-    print(f"PE fixture : {p1} ({os.path.getsize(p1)} B) + layout")
-    print(f"ELF fixture: {p2} ({os.path.getsize(p2)} B) + layout")
+    p2 = write_pe32()
+    p3 = write_elf()
+    print(f"PE32+ fixture: {p1} ({os.path.getsize(p1)} B) + layout")
+    print(f"PE32  fixture: {p2} ({os.path.getsize(p2)} B) + layout")
+    print(f"ELF   fixture: {p3} ({os.path.getsize(p3)} B) + layout")

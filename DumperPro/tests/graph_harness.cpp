@@ -4,9 +4,12 @@
 // Cagri grafigi (CallGraph) + akis izi (FlowTrace) unit/e2e testi (0.6.6).
 //
 // Fixture'lar tests/graph_fixture.py tarafindan uretilir (sentetik PE32+ x64
-// + ELF64 x86-64). Harness:
+// + PE32 x86 (0.6.9 A-3) + ELF64 x86-64). Harness:
 //   * PE yolu: .pdata fonksiyon keşfi, E8 call kenarlari, FF 15 IAT api
 //     kenarlari, lea/mov rip dize referanslari, compute sayaci, entry dugumu
+//   * PE32 x86 yolu (0.6.9 A-3): .pdata YOK -> E8 taramasi fonksiyon keşfi,
+//     4-B thunk/IAT, FF 15 [abs] import cagrilari, push imm32 / mov eax,[abs]
+//     dize referanslari (mutlak adres), compute sayaci, akis izi
 //   * ELF yolu: dynsym fonksiyonlari, PLT cozumu (.plt + .rela.plt + dynsym),
 //     .init_array/.fini_array, giris dugumu, PLT api sasi
 //   * Akis izi: fazlar (baslangic-oncesi/baslangic/calisma/kapanis), api/dize/
@@ -21,11 +24,13 @@
 //       src/file/MachO.cpp src/file/PakLister.cpp
 //       src/utils/Logger.cpp src/utils/Progress.cpp
 //   ./build/graph_harness tests/graph_test.dll tests/graph_test.dll.layout
+//       tests/graph_test32.dll tests/graph_test32.dll.layout
 //       tests/graph_test.so tests/graph_test.so.layout /tmp/graphharness
 // Cikis kodu: 0 = PASS, 1 = hata, 2 = kullanim
 // ============================================================================
 
 #include "../src/graph/CallGraph.h"
+#include "../src/graph/Xref.h"
 #include "../src/file/UniFormat.h"
 
 #include <cstdio>
@@ -99,17 +104,21 @@ static bool WriteOut(const fs::path& dir, const char* name, const std::string& c
 }
 
 int main(int argc, char** argv) {
-    if (argc < 6) {
-        fprintf(stderr, "usage: %s <pe.dll> <pe.layout> <elf.so> <elf.layout> <outdir>\n", argv[0]);
+    if (argc < 8) {
+        fprintf(stderr, "usage: %s <pe.dll> <pe.layout> <pe32.dll> <pe32.layout> <elf.so> <elf.layout> <outdir>\n", argv[0]);
         return 2;
     }
-    const fs::path pePath = argv[1], peLayout = argv[2], soPath = argv[3], soLayout = argv[4];
-    const fs::path outDir = argv[5];
+    const fs::path pePath = argv[1], peLayout = argv[2];
+    const fs::path pe32Path = argv[3], pe32Layout = argv[4];
+    const fs::path soPath = argv[5], soLayout = argv[6];
+    const fs::path outDir = argv[7];
 
-    std::vector<u8> pe, so;
+    std::vector<u8> pe, pe32, so;
     if (!LoadFile(pePath, pe)) { fprintf(stderr, "cannot read %s\n", pePath.string().c_str()); return 2; }
+    if (!LoadFile(pe32Path, pe32)) { fprintf(stderr, "cannot read %s\n", pe32Path.string().c_str()); return 2; }
     if (!LoadFile(soPath, so)) { fprintf(stderr, "cannot read %s\n", soPath.string().c_str()); return 2; }
     auto L = LoadLayout(peLayout);
+    auto L32 = LoadLayout(pe32Layout);
     auto S = LoadLayout(soLayout);
 
     // =========================================================================
@@ -216,6 +225,127 @@ int main(int argc, char** argv) {
                   WriteOut(outDir, "flowtrace.json", CallGraph::BuildFlowJson(steps, g)) &&
                   WriteOut(outDir, "flowtrace.dot", CallGraph::BuildFlowDot(steps, g)),
                   "PE akis ciktilari yazildi");
+    }
+
+    // =========================================================================
+    printf("== PE32 x86 yolu (E8 taramasi + mutlak adresler, 0.6.9 A-3) ==\n");
+    // =========================================================================
+    {
+        CgGraph g;
+        g.file = pe32Path.filename().string();
+        CheckTrue(CallGraph::Build(pe32.data(), pe32.size(), 1500, g), "PE32 Build true");
+        CheckStr(g.arch, "x86", "PE32 arch=x86");
+        CheckStr(g.format, "E8 taramasi", "PE32 format E8 taramasi (.pdata yok)");
+        CheckEq(g.nodes.size(), 7, "PE32 dugum sayisi (4 fonk + 3 api)");
+        CheckEq(g.apis.size(), 3, "PE32 api sayisi");
+
+        auto findNode = [&g](u64 va) -> int {
+            for (size_t i = 0; i < g.nodes.size(); i++) if (g.nodes[i].va == va) return (int)i;
+            return -1;
+        };
+        auto hasEdge = [&g](int a, int b, u8 kind) -> bool {
+            for (const CgEdge& e : g.edges) {
+                if (e.from == (u32)a && e.to == (u32)b && e.kind == kind) return true;
+            }
+            return false;
+        };
+
+        // entry dugumu
+        CheckTrue(g.entryIdx != ~0u && g.entryIdx < g.nodes.size(), "PE32 entry indeksi gecerli");
+        CheckEq(g.nodes[g.entryIdx].va, L32["image_base"] + L32["entry_rva"], "PE32 entry VA");
+        CheckStr(g.nodes[g.entryIdx].name, "<entry>", "PE32 entry adi");
+
+        // E8 taramasi ile kesfedilen fonksiyonlar (pdata yok)
+        const int idxEntry = findNode(L32["image_base"] + L32["entry_rva"]);
+        const int idxFa    = findNode(L32["image_base"] + L32["fa_rva"]);
+        const int idxFb    = findNode(L32["image_base"] + L32["fb_rva"]);
+        const int idxFc    = findNode(L32["image_base"] + L32["fc_rva"]);
+        CheckTrue(idxFa >= 0 && idxFb >= 0 && idxFc >= 0, "PE32 E8 taramasi fonksiyon keşfi (fa/fb/fc)");
+
+        if (idxEntry >= 0 && idxFa >= 0 && idxFb >= 0 && idxFc >= 0) {
+            // kenarlar: entry->f_a, f_a->f_b, f_a->f_c
+            CheckTrue(hasEdge(idxEntry, idxFa, 0), "PE32 kenar entry->f_a (call)");
+            CheckTrue(hasEdge(idxFa, idxFb, 0), "PE32 kenar f_a->f_b (call)");
+            CheckTrue(hasEdge(idxFa, idxFc, 0), "PE32 kenar f_a->f_c (call)");
+            CheckEq(g.nodes[idxEntry].callsOut, 1, "PE32 entry callsOut");
+
+            // FF 15 [abs] import cagrilari (x86: mutlak slot)
+            CheckEq(g.nodes[idxEntry].apis.size(), 1, "PE32 entry api ref (FF 15 abs)");
+            CheckStr(g.apis[g.nodes[idxEntry].apis[0]].func, "GetSystemTimeAsFileTime", "PE32 entry api adi");
+            CheckEq(g.apis[g.nodes[idxEntry].apis[0]].slotVa, L32["image_base"] + L32["iat0_rva"], "PE32 IAT slot VA (abs mutlak)");
+            CheckEq(g.nodes[idxFb].apis.size(), 1, "PE32 f_b api ref (CreateFileW)");
+            CheckStr(g.apis[g.nodes[idxFb].apis[0]].func, "CreateFileW", "PE32 f_b api adi");
+            CheckEq(g.apis[g.nodes[idxFb].apis[0]].slotVa, L32["image_base"] + L32["iat1_rva"], "PE32 f_b IAT slot VA (4-B adim)");
+            CheckEq(g.nodes[idxFc].apis.size(), 1, "PE32 f_c api ref (ExitProcess)");
+            CheckStr(g.apis[g.nodes[idxFc].apis[0]].func, "ExitProcess", "PE32 f_c api adi");
+
+            // dize referanslari: entry push imm32 + f_b mov eax,[abs]
+            bool strOk = false;
+            for (u32 si : g.nodes[idxEntry].strs) {
+                if (g.strings[si].text.find("C:\\Games\\data.pak") != std::string::npos) strOk = true;
+            }
+            CheckTrue(strOk, "PE32 entry dize (push imm32 -> C:\\Games\\data.pak)");
+            strOk = false;
+            for (u32 si : g.nodes[idxFb].strs) {
+                if (g.strings[si].text.find("C:\\Games\\data.pak") != std::string::npos) strOk = true;
+            }
+            CheckTrue(strOk, "PE32 f_b dize (mov eax,[abs] -> C:\\Games\\data.pak)");
+            CheckEq(g.strings.size(), 2, "PE32 dize ref sayisi");
+            CheckTrue(g.nodes[idxFb].computeHits >= 2, "PE32 f_b compute sayaci (imul x2)");
+        } else {
+            CheckTrue(false, "PE32: dugum yok, kalan kontroller atlandi");
+        }
+
+        // cikti dosyalari (32 soneki)
+        const std::string js32 = CallGraph::BuildJson(g);
+        const std::string txt32 = CallGraph::BuildTxt(g);
+        CheckStr(js32, "\"arch\":\"x86\"", "PE32 JSON arch=x86");
+        CheckStr(txt32, "PE x86", "PE32 TXT format etiketi");
+        CheckTrue(WriteOut(outDir, "callgraph32.json", js32) &&
+                  WriteOut(outDir, "callgraph32.txt", txt32), "PE32 cikti dosyalari yazildi");
+
+        // ---- PE32 akis izi ----
+        printf("-- PE32 akis izi --\n");
+        std::vector<CallGraph::FlowStep> steps32;
+        CheckTrue(CallGraph::BuildFlow(g, steps32), "PE32 BuildFlow true");
+        bool hasEntry32 = false, hasApi32 = false, hasExit32 = false;
+        for (const CallGraph::FlowStep& s : steps32) {
+            if (s.kind == "entry" && s.phase == "baslangic") hasEntry32 = true;
+            if (s.kind == "api" && s.note.find("CreateFileW") != std::string::npos) hasApi32 = true;
+            if (s.kind == "exit" && s.phase == "kapanis" &&
+                s.note.find("ExitProcess") != std::string::npos) hasExit32 = true;
+        }
+        CheckTrue(hasEntry32, "PE32 akis: baslangic/entry adimi");
+        CheckTrue(hasApi32, "PE32 akis: api adimi (CreateFileW)");
+        CheckTrue(hasExit32, "PE32 akis: kapanis/exit adimi (ExitProcess)");
+        u32 entrySeq32 = ~0u, exitSeq32 = 0;
+        for (const CallGraph::FlowStep& s : steps32) {
+            if (s.kind == "entry") entrySeq32 = s.seq;
+            if (s.kind == "exit") exitSeq32 = s.seq;
+        }
+        CheckTrue(entrySeq32 != ~0u && exitSeq32 > entrySeq32, "PE32 akis sirasi: giris -> kapanis");
+        CheckTrue(WriteOut(outDir, "flowtrace32.txt", CallGraph::BuildFlowTxt(steps32, g)) &&
+                  WriteOut(outDir, "flowtrace32.json", CallGraph::BuildFlowJson(steps32, g)),
+                  "PE32 akis ciktilari yazildi");
+
+        // ---- PE32 xref ters indeks (0.6.9: x86 mutlak adres dalı) ----
+        printf("-- PE32 xref --\n");
+        xref::XrefTable xt;
+        if (xref::Xref::Build(pe32.data(), pe32.size(), 1500, xt)) {
+            CheckStr(xt.arch, "x86", "PE32 xref arch=x86");
+            bool xrefStr = false;
+            for (const xref::XrefString& xs : xt.strings) {
+                if (xs.text.find("C:\\Games\\data.pak") != std::string::npos && !xs.refs.empty()) xrefStr = true;
+            }
+            CheckTrue(xrefStr, "PE32 xref: dize -> fonksiyon ters indeks (mutlak)");
+            CheckTrue(xt.apis.size() >= 3, "PE32 xref: api ters indeks");
+            // sorgu: "data.pak" alt-dizesi -> dize hit
+            std::vector<xref::XrefHit> sh32, ah32;
+            xref::Xref::Query(xt, "data.pak", sh32, ah32);
+            CheckEq((u64)sh32.size(), 1, "PE32 xref sorgu: data.pak dize hit");
+        } else {
+            CheckTrue(false, "PE32 xref Build false");
+        }
     }
 
     // =========================================================================

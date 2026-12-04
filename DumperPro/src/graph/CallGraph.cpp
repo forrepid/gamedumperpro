@@ -219,7 +219,8 @@ bool CallGraph::Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out
         am.imgBase = pe.ImageBase();
         am.spanHi = am.imgBase + (pe.SizeOfImage() ? pe.SizeOfImage() : size);
         out.imageBase = am.imgBase;
-        out.arch = "x64";
+        const bool isX86 = !pe.IsPe32Plus();          // 0x10B = PE32 x86 (0.6.9 A-3)
+        out.arch = isX86 ? "x86" : "x64";
         out.file = "";
 
         struct Range { u64 rva, end; };
@@ -278,8 +279,8 @@ bool CallGraph::Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out
         }
 
         out.format = usedPdata
-            ? "PE x64 (.pdata, " + std::to_string(funcs.size()) + " fonksiyon)"
-            : "PE x64 (E8 taramasi, " + std::to_string(funcs.size()) + " fonksiyon)";
+            ? std::string("PE ") + (isX86 ? "x86" : "x64") + " (.pdata, " + std::to_string(funcs.size()) + " fonksiyon)"
+            : std::string("PE ") + (isX86 ? "x86" : "x64") + " (E8 taramasi, " + std::to_string(funcs.size()) + " fonksiyon)";
 
         // export adi esleme
         std::unordered_map<u32, std::string> exportName;
@@ -441,9 +442,16 @@ bool CallGraph::Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out
                 }
                 if (b == 0xFF && i + 6 <= len) {
                     const u8 modrm = data[off + i + 1];
-                    if (modrm == 0x15 || modrm == 0x25) {         // call/jmp [rip+d32]
-                        i32 rel; memcpy(&rel, data + off + i + 2, 4);
-                        const u64 slotVa = siteVa + 6 + (u64)(i64)rel;
+                    if (modrm == 0x15 || modrm == 0x25) {         // call/jmp [rip+d32] (x64) | [abs] (x86)
+                        u64 slotVa;
+                        if (isX86) {
+                            // 32-bit modda FF 15 <disp32> mutlak adrestir (RIP-goreci degil)
+                            u32 abs32; memcpy(&abs32, data + off + i + 2, 4);
+                            slotVa = abs32;
+                        } else {
+                            i32 rel; memcpy(&rel, data + off + i + 2, 4);
+                            slotVa = siteVa + 6 + (u64)(i64)rel;
+                        }
                         auto sit = iatSlotToApi.find((u32)(slotVa - am.imgBase));
                         if (sit != iatSlotToApi.end()) {
                             const u32 apiIdx = sit->second;
@@ -465,35 +473,55 @@ bool CallGraph::Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out
                     i++;
                     continue;
                 }
-                // lea reg,[rip+d32] / mov reg,[rip+d32] -> dize referansi
-                const bool isLea = (b == 0x48 || b == 0x4C || b == 0x49) && data[off + i + 1] == 0x8D;
-                const bool isMov = (b == 0x48 || b == 0x4C) && data[off + i + 1] == 0x8B;
-                if ((isLea || isMov) && i + 7 <= len) {
-                    const u8 modrm = data[off + i + 2];
-                    if ((modrm & 0xC7) == 0x05) {
-                        i32 rel; memcpy(&rel, data + off + i + 3, 4);
-                        const u64 target = siteVa + 7 + (u64)(i64)rel;
-                        if (am.IsDataRef(target)) {
-                            size_t toff, tmax;
-                            if (am.Off(target, toff, tmax)) {
-                                std::string s;
-                                if (ExtractStringAt(data, size, toff, s) && out.strings.size() < kMaxStrings) {
-                                    CgNode& fn2 = out.nodes[selfIdx];
-                                    bool dup = false;
-                                    for (u32 si : fn2.strs) {
-                                        if (out.strings[si].text == s) { dup = true; break; }
-                                    }
-                                    if (!dup && fn2.strs.size() < kMaxStrsPerNode) {
-                                        CgStrRef sr; sr.va = target; sr.text = s;
-                                        fn2.strs.push_back((u32)out.strings.size());
-                                        out.strings.push_back(std::move(sr));
-                                    }
+                // dize referansi: (hedef VA, ilerleme) — mimariye gore komut deseni
+                //   x64: lea/mov reg,[rip+d32] (REX-W) — RIP-goreci
+                //   x86: push imm32 / mov eax,[abs] / lea-mov r32,[abs] — mutlak (0.6.9 A-3)
+                u64 strTarget = 0;
+                u32 strAdv = 0;
+                if (isX86) {
+                    if (b == 0x68 && i + 5 <= len) {              // push imm32 (dize arg'lari klasigi)
+                        u32 a; memcpy(&a, data + off + i + 1, 4);
+                        strTarget = a; strAdv = 5;
+                    } else if (b == 0xA1 && i + 5 <= len) {       // mov eax,[abs]
+                        u32 a; memcpy(&a, data + off + i + 1, 4);
+                        strTarget = a; strAdv = 5;
+                    } else if ((b == 0x8D || b == 0x8B) && i + 6 <= len &&
+                               (data[off + i + 1] & 0xC7) == 0x05) {   // lea/mov r32,[abs]
+                        u32 a; memcpy(&a, data + off + i + 2, 4);
+                        strTarget = a; strAdv = 6;
+                    }
+                } else {
+                    const bool isLea = (b == 0x48 || b == 0x4C || b == 0x49) && data[off + i + 1] == 0x8D;
+                    const bool isMov = (b == 0x48 || b == 0x4C) && data[off + i + 1] == 0x8B;
+                    if ((isLea || isMov) && i + 7 <= len) {
+                        const u8 modrm = data[off + i + 2];
+                        if ((modrm & 0xC7) == 0x05) {
+                            i32 rel; memcpy(&rel, data + off + i + 3, 4);
+                            strTarget = siteVa + 7 + (u64)(i64)rel; strAdv = 7;
+                        }
+                    }
+                }
+                if (strAdv) {
+                    if (am.IsDataRef(strTarget)) {
+                        size_t toff, tmax;
+                        if (am.Off(strTarget, toff, tmax)) {
+                            std::string s;
+                            if (ExtractStringAt(data, size, toff, s) && out.strings.size() < kMaxStrings) {
+                                CgNode& fn2 = out.nodes[selfIdx];
+                                bool dup = false;
+                                for (u32 si : fn2.strs) {
+                                    if (out.strings[si].text == s) { dup = true; break; }
+                                }
+                                if (!dup && fn2.strs.size() < kMaxStrsPerNode) {
+                                    CgStrRef sr; sr.va = strTarget; sr.text = s;
+                                    fn2.strs.push_back((u32)out.strings.size());
+                                    out.strings.push_back(std::move(sr));
                                 }
                             }
                         }
-                        i += 7;
-                        continue;
                     }
+                    i += strAdv;
+                    continue;
                 }
                 // tahmini aritmetik opcode sayaci (heuristic: displacement'ta yanlis eslesme olabilir)
                 if (b == 0x69 || b == 0x6B || b == 0xF7 || b == 0xC1 || b == 0xD1 || b == 0xD3) {
@@ -508,7 +536,7 @@ bool CallGraph::Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out
     // ---- ELF yolu --------------------------------------------------------------
     ElfInfo elf;
     if (!UniFormat::ParseElf(data, size, elf) || !elf.valid) {
-        out.err = "desteklenmeyen format (PE x64 veya ELF64 bekleniyor)";
+        out.err = "desteklenmeyen format (PE x86/x64 veya ELF64 bekleniyor)";
         return false;
     }
     am.elf = &elf;

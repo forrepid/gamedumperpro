@@ -5,14 +5,17 @@
 //
 // Ne yapar:
 //   * Cagri grafigi (CallGraph) fonksiyon keşfi uzerine calisir: ayni graph
-//     kurallari (PE x64 .pdata / ELF64 dynsym, kepeni) ile dugumler uretilir.
+//     kurallari (PE .pdata/E8 taramasi, ELF64 dynsym, kepeni) ile dugumler
+//     uretilir.
 //   * Veri bolumlerindeki (okunabilir, calistirilamaz) tum dizeleri tarar:
 //     ASCII (>= 4 printable) + UTF-16LE (>= 4 karakter); her dizenin VA'si
 //     -> dize havuzu.
-//   * Tum fonksiyon govde lea/mov reg,[rip+disp32] hedef VA'larini sorgular:
-//     dize havuzuna dusen her referans -> (dize -> fonksiyon, site VA) ters
-//     kenari. CallGraph'in dugum-basina kepenleri (8 dize/dugum) asilsa bile
-//     xref tam tarama ile yakalar.
+//   * Tum fonksiyon govdesi dize-referans hedef VA'larini sorgular: x64
+//     lea/mov reg,[rip+disp32] RIP-goreci; x86 (0.6.9 A-3) push imm32 /
+//     mov eax,[abs] / lea|mov r32,[abs] mutlak. Dize havuzuna dusen her
+//     referans -> (dize -> fonksiyon, site VA) ters kenari. CallGraph'in
+//     dugum-basina kepenleri (8 dize/dugum) asilsa bile xref tam tarama ile
+//     yakalar.
 //   * API ters indeksi: kenar kind==2 (IAT/PLT) -> api -> cagiran fonksiyonlar
 //     + cagri site VA'leri.
 //   * Sorgu (`--graph-xref <metin>`): case-insensitive alt-dize eslesmesi
@@ -23,13 +26,13 @@
 // (PE: ImageBase+RVA; ELF: vaddr).
 //
 // Sinirlar (CallGraph ile ayni):
-//   * Disassembler YOK: yalnizca uzunlugu bilinen lea/mov rip kodlamalari;
-//     data/displacement yanlis eslesmesi mumkun (heuristic).
+//   * Disassembler YOK: yalnizca uzunlugu bilinen kodlamalar; data/
+//     displacement yanlis eslesmesi mumkun (heuristic).
 //   * Dize havuzu kepeni: kMaxXrefStrings (varsayilan 32768 dize); ref kepeni
 //     kMaxRefsPerStr (dize basina 64 fonksiyon).
-//   * PE32 (x86) ve AArch64: x64/x86-64 kodlamalari taranir (aax64 taranmaz).
+//   * AArch64: x64/x86 kodlamalari taranir (aax64 taranmaz).
 //
-// CLI: --graph-xref [metin] + --file <x64 PE / ELF64 x86-64>
+// CLI: --graph-xref [metin] + --file <PE x86/x64 / ELF64 x86-64>
 // ============================================================================
 #pragma once
 #include "../framework.h"

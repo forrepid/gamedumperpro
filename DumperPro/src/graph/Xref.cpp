@@ -223,7 +223,7 @@ bool Xref::Build(const u8* data, size_t size, size_t maxNodes, XrefTable& out) {
             if (s.alloc && s.size) am.spanHi = std::max<u64>(am.spanHi, s.addr + s.size);
         }
     } else {
-        out.err = "desteklenmeyen format (PE x64 veya ELF64 bekleniyor)";
+        out.err = "desteklenmeyen format (PE x86/x64 veya ELF64 bekleniyor)";
         return false;
     }
 
@@ -286,6 +286,8 @@ bool Xref::Build(const u8* data, size_t size, size_t maxNodes, XrefTable& out) {
         return it != bodyStarts.end() ? *it : ~0ull;
     };
 
+    const bool isX86 = (g.arch == "x86");   // PE32/x86 mutlak adres dalı (0.6.9 A-3)
+
     for (const graph::CgNode& fn : g.nodes) {
         if (fn.kind != graph::CgNodeKind::Func && fn.kind != graph::CgNodeKind::Export &&
             fn.kind != graph::CgNodeKind::Entry && fn.kind != graph::CgNodeKind::Unknown) continue;
@@ -316,40 +318,61 @@ bool Xref::Build(const u8* data, size_t size, size_t maxNodes, XrefTable& out) {
                 i++;
                 continue;
             }
-            const bool isLea = (b == 0x48 || b == 0x4C || b == 0x49) && data[off + i + 1] == 0x8D;
-            const bool isMov = (b == 0x48 || b == 0x4C) && data[off + i + 1] == 0x8B;
-            if ((isLea || isMov) && i + 7 <= len) {
-                const u8 modrm = data[off + i + 2];
-                if ((modrm & 0xC7) == 0x05) {
-                    i32 rel; memcpy(&rel, data + off + i + 3, 4);
-                    const u64 target = siteVa + 7 + (u64)(i64)rel;
-                    auto it = vaToStr.find(target);
-                    if (it == vaToStr.end() && am.IsDataRef(target)) {
-                        // fonksiyon icerisinde sabit diziler: dize havuzu
-                        // yapisizliklarini yakala (bolum icerik dizesi okunabiliyorsa)
-                        size_t toff, tmax;
-                        if (am.Off(target, toff, tmax)) {
-                            bool wide = false;
-                            std::string s;
-                            if (ExtractStringAt(data, size, toff, s, wide) &&
-                                out.strings.size() < kMaxXrefStrings) {
-                                XrefString xs;
-                                xs.va = target;
-                                xs.text = s.size() > kMaxTextKeep ? s.substr(0, kMaxTextKeep) : s;
-                                xs.section = "";   // fonksiyon taramasindan bulunan sabit (bolum adi bilinmiyor)
-                                xs.wide = wide;
-                                vaToStr[target] = (u32)out.strings.size();
-                                out.strings.push_back(std::move(xs));
-                                it = vaToStr.find(target);
-                            }
+            // dize referansi: (hedef VA, ilerleme) — mimariye gore komut deseni
+            //   x64: lea/mov reg,[rip+d32] (REX-W) — RIP-goreci
+            //   x86: push imm32 / mov eax,[abs] / lea-mov r32,[abs] — mutlak (0.6.9 A-3)
+            u64 strTarget = 0;
+            u32 strAdv = 0;
+            if (isX86) {
+                if (b == 0x68 && i + 5 <= len) {              // push imm32 (dize arg'lari klasigi)
+                    u32 a; memcpy(&a, data + off + i + 1, 4);
+                    strTarget = a; strAdv = 5;
+                } else if (b == 0xA1 && i + 5 <= len) {       // mov eax,[abs]
+                    u32 a; memcpy(&a, data + off + i + 1, 4);
+                    strTarget = a; strAdv = 5;
+                } else if ((b == 0x8D || b == 0x8B) && i + 6 <= len &&
+                           (data[off + i + 1] & 0xC7) == 0x05) {   // lea/mov r32,[abs]
+                    u32 a; memcpy(&a, data + off + i + 2, 4);
+                    strTarget = a; strAdv = 6;
+                }
+            } else {
+                const bool isLea = (b == 0x48 || b == 0x4C || b == 0x49) && data[off + i + 1] == 0x8D;
+                const bool isMov = (b == 0x48 || b == 0x4C) && data[off + i + 1] == 0x8B;
+                if ((isLea || isMov) && i + 7 <= len) {
+                    const u8 modrm = data[off + i + 2];
+                    if ((modrm & 0xC7) == 0x05) {
+                        i32 rel; memcpy(&rel, data + off + i + 3, 4);
+                        strTarget = siteVa + 7 + (u64)(i64)rel; strAdv = 7;
+                    }
+                }
+            }
+            if (strAdv) {
+                auto it = vaToStr.find(strTarget);
+                if (it == vaToStr.end() && am.IsDataRef(strTarget)) {
+                    // fonksiyon icerisinde sabit diziler: dize havuzu
+                    // yapisizliklarini yakala (bolum icerik dizesi okunabiliyorsa)
+                    size_t toff, tmax;
+                    if (am.Off(strTarget, toff, tmax)) {
+                        bool wide = false;
+                        std::string s;
+                        if (ExtractStringAt(data, size, toff, s, wide) &&
+                            out.strings.size() < kMaxXrefStrings) {
+                            XrefString xs;
+                            xs.va = strTarget;
+                            xs.text = s.size() > kMaxTextKeep ? s.substr(0, kMaxTextKeep) : s;
+                            xs.section = "";   // fonksiyon taramasindan bulunan sabit (bolum adi bilinmiyor)
+                            xs.wide = wide;
+                            vaToStr[strTarget] = (u32)out.strings.size();
+                            out.strings.push_back(std::move(xs));
+                            it = vaToStr.find(strTarget);
                         }
                     }
-                    if (it != vaToStr.end()) {
-                        AddRef(out.strings[it->second].refs, fn.va, fn.name, siteVa);
-                    }
-                    i += 7;
-                    continue;
                 }
+                if (it != vaToStr.end()) {
+                    AddRef(out.strings[it->second].refs, fn.va, fn.name, siteVa);
+                }
+                i += strAdv;
+                continue;
             }
             i++;
         }

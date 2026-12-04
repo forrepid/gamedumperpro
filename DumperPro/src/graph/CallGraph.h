@@ -4,16 +4,18 @@
 // Cagri grafigi + program akis izi modulu (0.6.6).
 //
 // Ne yapar:
-//   * PE x64 / ELF64 (x86-64) ikili dosyadan fonksiyon duzeyinde cagri grafigi
-//     kurar: dogrudan cagri (E8 rel32), tail-call (E9 rel32), IAT cagrisi
-//     (FF 15 disp32 -> slot -> "dll!func"), ELF PLT cagrisi (call -> plt stub
-//     -> .rela.plt -> dynsym adi).
-//   * Fonksiyon keşfi: PE x64 -> .pdata exception directory (kesin sinirlar);
-//     yoksa exec bolumlerde E8 rel32 hedef taramasi. ELF -> STT_FUNC dynsym;
-//     yoksa (stripped .so) E8 taramasi.
-//   * Dugum aciklamalari: IAT/PLT api referanslari, RIP-goreli dize
-//     referanslari (lea/mov reg,[rip+disp32]), tahmini hesaplama yogunlugu
-//     (imul/mul-div/shift opcode sayaci).
+//   * PE x86/x64 / ELF64 (x86-64) ikili dosyadan fonksiyon duzeyinde cagri
+//     grafigi kurar: dogrudan cagri (E8 rel32), tail-call (E9 rel32), IAT
+//     cagrisi (x64: FF 15 rip-goreci disp32; x86: FF 15 mutlak disp32 -> slot
+//     -> "dll!func"), ELF PLT cagrisi (call -> plt stub -> .rela.plt -> dynsym
+//     adi).
+//   * Fonksiyon keşfi: PE -> .pdata exception directory (kesin sinirlar; x86
+//     goruntulerinde genellikle yok); yoksa exec bolumlerde E8 rel32 hedef
+//     taramasi. ELF -> STT_FUNC dynsym; yoksa (stripped .so) E8 taramasi.
+//   * Dugum aciklamalari: IAT/PLT api referanslari, dize referanslari (x64:
+//     lea/mov reg,[rip+disp32]; x86: push imm32 / mov eax,[abs] / lea|mov
+//     r32,[abs] mutlak), tahmini hesaplama yogunlugu (imul/mul-div/shift
+//     opcode sayaci).
 //   * Akis izi (--flow): entry (ve baslangic-oncesi TLS/init_array) adimlarindan
 //     baslayip kapanis (ExitProcess/exit/abort, fini_array) yollarina dogru
 //     DFS-keşif sirali, Turkce aciklamali zaman cizelgesi.
@@ -26,7 +28,8 @@
 //     x86/x64 kodlamalari (E8/E9/FF 15/FF 25/lea|mov rip) taranir; atlanan
 //     baytlar data/displacement olarak yanlis eslesme verebilir (heuristic).
 //   * AArch64 ELF: kenar taramasi yapilmaz (yalnizca dynsym dugumleri).
-//   * PE32 (x86) PEFile tarafindan kabul edilmez (x64 only).
+//   * PE32 (x86): 0.6.9 ile desteklenir (PEFile 0x10B magic + mutlak adres
+//     dalları); RTTI sekil taramasi hala yalnizca x64 desenidir.
 //
 // CLI: --graph (cagri grafigi) | --flow (akis izi) + --file <PE/ELF>
 // ============================================================================

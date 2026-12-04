@@ -114,6 +114,12 @@ public:
     u32 SizeOfImage() const { return sizeImage_; }
     u32 SizeOfHeaders() const { return sizeHeaders_; }
 
+    // arch erisimleri (PE32/x86 destegi icin, 0.6.9)
+    // machine_: 0x014C = i386 (x86), 0x8664 = x64, 0xAA64 = ARM64 ...
+    u16 Machine() const { return machine_; }
+    // true = PE32+ (0x20B, 64-bit); false = PE32 (0x10B, 32-bit x86)
+    bool IsPe32Plus() const { return pe32plus_; }
+
     // Optional header AddressOfEntryPoint (RVA; 0 = entry yok / driver tipi)
     u32 EntryPointRva() const { return entryPointRva_; }
     // Data directory erisimi (cagri grafigi .pdata taramasi icin, 0.6.6)
@@ -148,6 +154,7 @@ private:
     size_t sz_ = 0;
     bool mapped_ = false;
     bool valid_ = false;
+    bool pe32plus_ = false;      // optional header magic: 0x20B (PE32+) | 0x10B (PE32)
     u64 imgBase_ = 0;
     u32 sizeImage_ = 0, sizeHeaders_ = 0;
     u32 entryPointRva_ = 0;
