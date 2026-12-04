@@ -671,10 +671,16 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 //   - ProcLinuxReader : /proc/<pid>/mem uzerinden pread/pwrite ile okuma/yazma
 //     (kismi okumalar donguyle tamamlanir; unmapped aralikta false + LastError
 //     doner). Moduller /proc/<pid>/maps satirlarindan ("start-end perms offset
-//     dev inode path") 'x' izinli + path dolu satirlarin path bazinda
-//     min-bas / max-son gruplanmasiyla uretilir (cap 512, base'e gore sirali).
-//     Ana modul = readlink /proc/<pid>/exe yolunun ilk x izinli araligi
-//     (yoksa ilk x izinli aralik).
+//     dev inode path") path dolu VE en az bir 'x' araligi olan yollara gore
+//     gruplanir; base = tum araliklarin min-baslangici (r--p ELF headers
+//     segmenti dahil; A-2 0.6.8), size = max(son) - min(bas) (cap 512,
+//     base'e gore sirali). Ana modul = readlink /proc/<pid>/exe yolunun
+//     tabani (yoksa ilk x izinli aralik).
+//   - A-1 (0.6.8) ReadScatter : process_vm_readv iovec toplu okuma (syscall
+//     basina kScatterIoCap=1024 aralik; ModuleImage snapshot 64x1MB batch ile
+//     cagri sayisini dusurur). Delikli batch'te durulan nokta sonrasi kalan
+//     araliklar sayfa (4 KiB) granulariteyle tekil toparlanir; alt-delikler
+//     sifir doldurulur ve yalnizca TAM okunan araliklar sayilir.
 //   - CreateProcessReader : pid verildiyse dogrudan o pid; procName verildiyse
 //     /proc/[0-9]* taramasinda cmdline icerigiyle (NUL ayracli, case-insensitive
 //     substring) eslestirir. Basarisizlikta nullptr YERINE IsOK()==false +
@@ -687,7 +693,8 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 //
 // Yetki gereksinimleri (kisa):
 //   - /proc/<pid>/mem acilimi o prosese "attach" izni ister: ayni kullanici
-//     veya root gerekir (baska kullanici prosesi okunamaz).
+//     veya root gerekir (baska kullanici prosesi okunamaz). process_vm_readv
+//     ayni ptrace_scope kurallarina tabidir (ayni sozlesme).
 //   - yama ptrace_scope (/proc/sys/kernel/yama/ptrace_scope) devreye girer:
 //     0 = ayni kullanici yeterli; 1 = yalnizca alt prosesler (fork edilen
 //     hedef OK, bagimsiz proses EACCES); 2+ = yalnizca root (CAP_SYS_PTRACE).
@@ -702,6 +709,7 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>          // A-1 (0.6.8): process_vm_readv (iovec scatter/gather)
 #include <cerrno>
 #include <iterator>
 
@@ -715,6 +723,7 @@ constexpr u64    kMinValidVa  = 0x10000;     // mmap_min_addr alti asla mapli de
 constexpr size_t kMaxIoChunk  = 0x40000000;  // tek pread/pwrite cagrisi icin sinir
 constexpr size_t kMaxModules  = 512;         // modul listesi cap'i
 constexpr size_t kMaxProcText = 8u << 20;    // /proc metin dosyalari icin okuma cap'i
+constexpr size_t kScatterIoCap = 1024;       // A-1: syscall basina iov kepeni (IOV_MAX)
 
 // errno -> okunabilir mesaj ("Permission denied [errno 13]")
 std::string ErrnoText(int e) {
@@ -1042,6 +1051,121 @@ public:
         return true;
     }
 
+    // --- A-1 (0.6.8): process_vm_readv scatter okuma ------------------------
+    // SupportsScatter: attach basariliysa toplu yol acik (kernel 3.2+ std).
+    bool SupportsScatter() const override { return ok_; }
+
+    // Tek process_vm_readv cagrisinda kScatterIoCap adede kadar aralik; tam
+    // okunmayan araliklar sayfa granulariteyle tekil toparlanir (alt-delikler
+    // sifir doldurulur, yalnizca tam okunanlar sayilir).
+    size_t ReadScatter(ScatterRange* ranges, size_t count) override {
+        if (!ok_ || fd_ < 0) {
+            if (lastErr_.empty()) lastErr_ = "process not attached";
+            return 0;
+        }
+        if (!ranges || count == 0) return 0;
+
+        // ENOSYS/EINVAL durumunda (eski kernel) varsayilan sira dongusune dus
+        if (!scatterOk_) {
+            size_t d = 0;
+            for (size_t i = 0; i < count; i++) {
+                if (ranges[i].len == 0) { d++; continue; }
+                if (Read(ranges[i].va, ranges[i].dst, ranges[i].len)) d++;
+            }
+            return d;
+        }
+
+        std::vector<iovec> liov, riov;
+        liov.reserve(std::min(count, kScatterIoCap));
+        riov.reserve(std::min(count, kScatterIoCap));
+
+        size_t done   = 0;   // tamamlanan aralik sayisi
+        size_t next   = 0;   // islenecek ilk aralik
+        bool   warned = false;
+
+        // sayfa granulariteyle toparlama: mapped sayfalar okunur, alt-delik
+        // sayfalar sifir doldurulur; tum baytlar okunduysa true
+        auto PagedRecover = [&](const ScatterRange& rg) -> bool {
+            constexpr size_t kPage = 4096;
+            u8*    dst  = (u8*)rg.dst;
+            u64    va   = rg.va;
+            size_t left = rg.len;
+            bool   all  = true;
+            while (left) {
+                const size_t take = (size_t)std::min<u64>(kPage - (va & (kPage - 1)), left);
+                iovec l{ dst, take }, r{ (void*)(uintptr_t)va, take };
+                ssize_t g = ::process_vm_readv(pid_, &l, 1, &r, 1, 0);
+                if (g <= 0) {
+                    memset(dst, 0, take);              // sub-hole: sifir doldur
+                    all = false;
+                } else if ((size_t)g < take) {
+                    memset(dst + g, 0, take - (size_t)g);
+                    all = false;
+                }
+                dst  += take;
+                va   += take;
+                left -= take;
+            }
+            if (!all && !warned) {
+                Log::Warn("scatter recover: aralik %s icinde sayfa delikleri sifir dolduruldu",
+                          Hex(rg.va).c_str());
+                warned = true;
+            }
+            return all;
+        };
+
+        while (next < count) {
+            if (ranges[next].len == 0) { done++; next++; continue; } // bos aralik = tam
+
+            // batch kur: kScatterIoCap araliga kadar (sifir-uzunluk araliklari atlanir)
+            size_t n = 0;
+            liov.clear(); riov.clear();
+            while (next + n < count && n < kScatterIoCap && ranges[next + n].len) {
+                liov.push_back({ ranges[next + n].dst, ranges[next + n].len });
+                riov.push_back({ (void*)(uintptr_t)ranges[next + n].va, ranges[next + n].len });
+                n++;
+            }
+
+            ssize_t got;
+            for (;;) {
+                got = ::process_vm_readv(pid_, liov.data(), (unsigned long)n,
+                                         riov.data(), (unsigned long)n, 0);
+                if (got >= 0) break;
+                if (errno == EINTR) continue;            // sinyal kesmesi: yeniden dene
+                if (errno == ENOSYS || errno == EINVAL) { // eski kernel / cap eslesmesi
+                    scatterOk_ = false;
+                    Log::Warn("process_vm_readv kullanilamaz (%s); sira okumaya dusuldu",
+                              ErrnoText(errno).c_str());
+                    for (size_t i = 0; i < count; i++) {
+                        if (ranges[i].len == 0) { done++; continue; }
+                        if (Read(ranges[i].va, ranges[i].dst, ranges[i].len)) done++;
+                    }
+                    return done;
+                }
+                got = 0; // EFAULT/EPERM/ESRCH: batch baslangicinda ilerleme yok
+                break;
+            }
+
+            // got bayt tamamlandi (local iov'lar remote ile ayni sira/uzunlukta):
+            // basindan gezip tamamlanan araliklari isaretle, durulan araliktan
+            // itibaren sayfa-granular tekil toparlama yap (delikten sonraki
+            // araliklar yeniden okunabilir olabilir; tekil deneme bunu yakalar)
+            u64 acc = 0;
+            size_t i = 0;
+            for (; i < n; i++) {
+                if (acc + ranges[next + i].len <= (u64)got) {
+                    acc += ranges[next + i].len;         // tam okundu
+                    done++;
+                } else break;                            // kismi/dokunulmamis: burada dur
+            }
+            for (; i < n; i++) {
+                if (PagedRecover(ranges[next + i])) done++;
+            }
+            next += n;
+        }
+        return done;
+    }
+
     std::vector<ModuleInfo> Modules() override {
         if (mods_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
         return mods_;
@@ -1087,15 +1211,24 @@ private:
             return;
         }
 
-        // 'x' izinli + path dolu satirlari path bazinda grupla:
-        // base = min(baslangic), size = max(son) - min(baslangic)
+        // A-2 (0.6.8): modul tabani artik tum izinli araliklarin en dusugu.
+        // Yalnizca 'x' izinli araliklarla gruplarken taban .text segmentine
+        // kayiyordu; ELF basligi ise r--p (headers) segmentinde yasar ve
+        // snapshot ELF magic ile baslamayip PE/ELF ayristirmasini bozuyordu.
+        // Gurultuyu engellemek icin: yolun EN AZ BIR 'x' araligi varsa modul
+        // sayilir (salt-veri dosya eslemeleri - locale-archive gibi - atlanir).
         struct Acc { u64 minStart = 0; u64 maxEnd = 0; };
         std::map<std::string, Acc> byPath;
+        std::set<std::string> execPaths;
         u64 firstExecStart = 0; // ana modul fallback'i: ilk x izinli aralik
         for (const MapRange& m : maps) {
             if (!m.exec) continue;
             if (!firstExecStart) firstExecStart = m.start;
+            if (!m.path.empty()) execPaths.insert(m.path);
+        }
+        for (const MapRange& m : maps) {
             if (m.path.empty()) continue;
+            if (!execPaths.count(m.path)) continue; // kodu olmayan esleme modul degil
             Acc& a = byPath[m.path];
             if (!a.minStart || m.start < a.minStart) a.minStart = m.start;
             if (m.end > a.maxEnd) a.maxEnd = m.end;
@@ -1150,6 +1283,7 @@ private:
     u32         pid_ = 0;
     bool        ok_ = false;
     bool        rw_ = false;          // fd O_RDWR acildi mi (Write destegi)
+    bool        scatterOk_ = true;    // A-1: process_vm_readv kullanilabilir (ENOSYS'te false)
     int         enumAttempts_ = 0;
     u64         mainBase_ = 0;
     std::string exePath_;

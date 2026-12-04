@@ -312,6 +312,217 @@ u32 UniFormat::ParseElfDynSym(const u8* d, size_t sz, const ElfInfo& elf,
 }
 
 // ---------------------------------------------------------------------------
+// A-2 (0.6.8): mapped (canli snapshot) ELF hatti
+// Section header tablosu mapped bellekte YOK; program header + PT_DYNAMIC
+// (DT_SYMTAB/DT_STRTAB/DT_HASH/DT_GNU_HASH) uzerinden calisir.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string PhTypeName(u32 t) {
+    switch (t) {
+        case 0:  return "NULL";
+        case 1:  return "LOAD";
+        case 2:  return "DYNAMIC";
+        case 3:  return "INTERP";
+        case 4:  return "NOTE";
+        case 6:  return "PHDR";
+        case 7:  return "TLS";
+        case 0x6474e550: return "GNU_EH_FRAME";
+        case 0x6474e551: return "GNU_STACK";
+        case 0x6474e552: return "GNU_RELRO";
+        case 0x6474e553: return "GNU_PROPERTY";
+        default: return Hex32(t);
+    }
+}
+
+} // namespace
+
+bool UniFormat::ParseElfMapped(const u8* d, size_t sz, ElfMappedInfo& out, u64 bias) {
+    out = ElfMappedInfo{};
+    if (!d || sz < 64 || memcmp(d, "\x7f" "ELF", 4) != 0) return false;
+
+    const u8 eiClass = d[4];   // 1=32, 2=64
+    const u8 eiData  = d[5];   // 1=LE, 2=BE
+    if (eiClass != 1 && eiClass != 2) return false;
+    if (eiData != 1 && eiData != 2) return false;
+
+    out.bits = eiClass == 2 ? 64 : 32;
+    out.endian = eiData == 2 ? "BE" : "LE";
+    out.valid = true;
+
+    auto Rd16 = eiData == 2 ? Rd16BE : Rd16LE;
+    auto Rd32 = eiData == 2 ? Rd32BE : Rd32LE;
+    auto Rd64 = eiData == 2 ? Rd64BE : Rd64LE;
+
+    out.type = ElfTypeName(Rd16(d + 16));
+    out.machine = MachineName(Rd16(d + 18));
+    out.entryPoint = out.bits == 64 ? Rd64(d + 24) : Rd32(d + 24);
+
+    const u16 ePhentsize = Rd16(d + (out.bits == 64 ? 0x36 : 0x2A));
+    const u16 ePhnum = Rd16(d + (out.bits == 64 ? 0x38 : 0x2C));
+    const u64 ePhoff = out.bits == 64 ? Rd64(d + 0x20) : Rd32(d + 0x1C);
+    if (!ePhnum || !ePhentsize || ePhoff == 0) return true; // gecerli ama phdr yok
+    out.phdrCount = ePhnum;
+
+    const u32 phCap = std::min<u32>(ePhnum, 32);
+    for (u32 i = 0; i < phCap; i++) {
+        const u64 phBase = ePhoff + (u64)i * ePhentsize;
+        if (phBase + (out.bits == 64 ? 56 : 32) > sz) break;
+        const u8* p = d + phBase;
+
+        ElfPhdr ph;
+        u32 pType; u32 pFlags = 0; u64 pVaddr, pFilesz, pMemsz;
+        if (out.bits == 64) {
+            pType   = Rd32(p + 0);
+            pFlags  = Rd32(p + 4);
+            pVaddr  = Rd64(p + 16);
+            pFilesz = Rd64(p + 24);
+            pMemsz  = Rd64(p + 32);
+        } else {
+            pType   = Rd32(p + 0);
+            pVaddr  = Rd32(p + 8);
+            pFilesz = Rd32(p + 16);
+            pMemsz  = Rd32(p + 20);
+            pFlags  = Rd32(p + 24);
+        }
+        ph.typeName = PhTypeName(pType);
+        ph.flags = pFlags;
+        ph.va = pVaddr;
+        ph.off = (pVaddr >= bias) ? pVaddr - bias : pVaddr; // mapped uniform offset
+        ph.filesz = pFilesz;
+        ph.memsz = pMemsz;
+        ph.exec  = (pFlags & 0x1) != 0;
+        ph.write = (pFlags & 0x2) != 0;
+        ph.read  = (pFlags & 0x4) != 0;
+        out.phdrs.push_back(std::move(ph));
+
+        // PT_DYNAMIC icerigi (mapped uniform: dynamic dizisi snapshot'ta
+        // p_vaddr - bias offsetinde yasar)
+        if (pType == 2 /*PT_DYNAMIC*/) {
+            out.hasDynamic = true;
+            const u64 dynOff = ph.off;
+            const size_t ent = out.bits == 64 ? 16 : 8;
+            const u64 maxEntries = pFilesz / ent;
+            for (u64 k = 0; k < maxEntries && dynOff + (k + 1) * ent <= sz; k++) {
+                const u8* e = d + dynOff + (size_t)k * ent;
+                const u64 tag = out.bits == 64 ? Rd64(e + 0) : Rd32(e + 0);
+                const u64 val = out.bits == 64 ? Rd64(e + 8) : Rd32(e + 4);
+                if (tag == 0 /*DT_NULL*/) break;
+                out.dynamicCount++;
+                const u64 v = (val >= bias) ? val - bias : val; // raw VA -> snapshot offset
+                switch (tag) {
+                    case 4:  out.hasDtHash = true;  out.hashOff = v; break;      // DT_HASH
+                    case 5:  out.strTabOff = v; break;                           // DT_STRTAB
+                    case 6:  out.symTabOff = v; break;                           // DT_SYMTAB
+                    case 10: out.strTabSize = val; break;                        // DT_STRSZ (boyut, VA degil)
+                    case 11: out.symEntSize = (u32)val; break;                   // DT_SYMENT (boyut)
+                    case 0x6ffffef5: out.hasDtGnuHash = true; out.gnuHashOff = v; break; // DT_GNU_HASH
+                    default: break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+u32 UniFormat::ParseElfDynSymMapped(const u8* d, size_t sz, const ElfMappedInfo& mi,
+                                    std::vector<ElfDynSym>& out, size_t cap,
+                                    u32* total, size_t sampleCap) {
+    out.clear();
+    if (total) *total = 0;
+    if (!d || sz < 16 || !mi.valid || !mi.symTabOff) return 0;
+
+    const bool is64 = mi.bits == 64;
+    const auto Rd32x = mi.endian == "BE" ? Rd32BE : Rd32LE;
+    const auto Rd64x = mi.endian == "BE" ? Rd64BE : Rd64LE;
+    const size_t ent = mi.symEntSize ? mi.symEntSize : (is64 ? 24 : 16);
+
+    // --- toplam sembol sayisi ------------------------------------------------
+    u32 totalN = 0;
+    bool haveTotal = false;
+    // 1) DT_HASH: nchain = toplam sembol sayisi (en guvenilir)
+    if (mi.hasDtHash && mi.hashOff && mi.hashOff + 8 <= sz) {
+        const u32 nchain = Rd32x(d + mi.hashOff + 4);
+        if (nchain) { totalN = nchain; haveTotal = true; }
+    }
+    // 2) DT_GNU_HASH: bucket/chain yuruyusu (yalnizca hashtabloda olanlar; en
+    //    buyuk chain sonu = toplam sayi - 1)
+    if (!haveTotal && mi.hasDtGnuHash && mi.gnuHashOff && mi.gnuHashOff + 16 <= sz) {
+        const u32 nbucket = Rd32x(d + mi.gnuHashOff + 0);
+        const u32 symoffset = Rd32x(d + mi.gnuHashOff + 4);
+        const u32 bloomSize = Rd32x(d + mi.gnuHashOff + 8);
+        const size_t bloomEnt = is64 ? 8 : 4;
+        const u64 bucketsOff = mi.gnuHashOff + 16 + (u64)bloomSize * bloomEnt;
+        const u64 chainsOff = bucketsOff + (u64)nbucket * 4;
+        if (nbucket && bucketsOff + (u64)nbucket * 4 <= sz) {
+            u32 last = symoffset ? symoffset - 1 : 0;
+            bool walked = false;
+            for (u32 b = 0; b < nbucket; b++) {
+                const u32 sym = Rd32x(d + bucketsOff + (size_t)b * 4);
+                if (!sym || sym < symoffset) continue;
+                walked = true;
+                u32 i = sym;
+                // chain tabanina tasirma korumali yuruyus (cap 1M)
+                for (u32 guard = 0; guard < 1024 * 1024; guard++) {
+                    const u64 chainEnt = chainsOff + (u64)(i - symoffset) * 4;
+                    if (chainEnt + 4 > sz) { walked = false; break; }
+                    if (Rd32x(d + chainEnt) & 1) { last = std::max(last, i); break; }
+                    i++;
+                    last = std::max(last, i);
+                }
+            }
+            if (walked) { totalN = last + 1; haveTotal = true; }
+        }
+    }
+    // 3) sezgisel: symtab'in sonuna kadar tarar (symEnt boyutu gecerliyse)
+    if (!haveTotal) {
+        const u64 avail = sz > mi.symTabOff ? sz - mi.symTabOff : 0;
+        totalN = (u32)std::min<u64>(avail / ent, 65536);
+        haveTotal = totalN > 0;
+    }
+    if (total) *total = haveTotal ? totalN : 0;
+    if (!haveTotal) return 0;
+
+    const size_t sampleN = sampleCap ? std::min(sampleCap, (size_t)totalN) : (size_t)totalN;
+    u32 emitted = 0;
+    for (size_t i = 0; i < totalN && emitted < cap && i < sampleN + 4096; i++) {
+        const u64 recOff = mi.symTabOff + i * ent;
+        if (recOff + ent > sz) break;
+        const u8* e = d + recOff;
+        u32 stName; u32 stInfo; u64 stValue; u64 stSize;
+        if (is64) {
+            stName  = Rd32x(e + 0);
+            stInfo  = e[4];
+            stValue = Rd64x(e + 8);
+            stSize  = Rd64x(e + 16);
+        } else {
+            stName  = Rd32x(e + 0);
+            stValue = Rd32x(e + 4);
+            stSize  = Rd32x(e + 8);
+            stInfo  = e[12];
+        }
+        // gecerlilik kapisi: strtab disina tasan ilk isimde dur (hashtabsiz
+        // tahmini sayida bodrum kaymasini engeller)
+        if (stName >= mi.strTabSize && mi.strTabSize) break;
+        if (stName && mi.strTabOff && mi.strTabOff + stName < sz) {
+            ElfDynSym s;
+            const u32 bind = stInfo >> 4;
+            const u32 type = stInfo & 0xF;
+            s.bind = bind == 0 ? "LOCAL" : bind == 1 ? "GLOBAL" : bind == 2 ? "WEAK" : Hex32(bind);
+            s.type = type == 0 ? "NOTYPE" : type == 1 ? "OBJECT" : type == 2 ? "FUNC"
+                   : type == 6 ? "TLS" : Hex32(type);
+            s.value = stValue;
+            s.size = stSize;
+            s.name = SafeCStr(d, sz, mi.strTabOff + stName, 256);
+            out.push_back(std::move(s));
+            emitted++;
+        }
+    }
+    return emitted;
+}
+
+// ---------------------------------------------------------------------------
 // YENI: DEX string havuzu (string_data_item, MUTF-8)
 // ---------------------------------------------------------------------------
 bool UniFormat::ParseDexStrings(const u8* d, size_t sz, DexStrings& out,

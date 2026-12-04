@@ -46,6 +46,19 @@ std::string IMemoryReader::ReadWideString(u64 va, size_t maxChars) {
 }
 
 // ---------------------------------------------------------------------------
+// A-1 (0.6.8): varsayilan scatter okuma - sira cagriyla Read() dongusu
+// Backend'ler (ProcLinuxReader) process_vm_readv ile override eder.
+// ---------------------------------------------------------------------------
+size_t IMemoryReader::ReadScatter(ScatterRange* ranges, size_t count) {
+    size_t done = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (ranges[i].len == 0) { done++; continue; } // bos aralik "tam" sayilir
+        if (Read(ranges[i].va, ranges[i].dst, ranges[i].len)) done++;
+    }
+    return done;
+}
+
+// ---------------------------------------------------------------------------
 // ModuleImage
 // ---------------------------------------------------------------------------
 
@@ -132,18 +145,50 @@ bool ModuleImage::LoadFromReader(IMemoryReader& r, const ModuleInfo& m) {
     Data.assign(m.size, 0);
 
     // chunked snapshot with progress (modules can be hundreds of MB)
-    constexpr size_t kChunk = 1ull << 20; // 1 MB
+    constexpr size_t kChunk = 1ull << 20;  // 1 MB
+    constexpr size_t kBatch = 64;          // A-1: ReadScatter ile cagri basina 64 chunk (64 MB)
+
     Progress p("Module", (m.size + kChunk - 1) / kChunk);
-    for (u64 done = 0; done < m.size; done += kChunk) {
-        const u64 take = std::min<u64>(kChunk, m.size - done);
-        if (!r.Read(m.base + done, Data.data() + done, (size_t)take)) {
-            Log::Warn("module read hole at +%s (zero-filled)", Hex(done).c_str());
-            // keep zero fill for the missing chunk, continue
+    if (r.SupportsScatter()) {
+        // toplu yol: kBatch adet 1 MB chunk'i tek ReadScatter cagrisinda oku
+        // (ProcLinuxReader -> tek/az syscall). Tam okunmayan chunk'lar sifir
+        // dolu kalir (delik) ve uyarilir; akis legacy yolla aynidir.
+        std::vector<IMemoryReader::ScatterRange> batch;
+        batch.reserve(kBatch);
+        for (u64 done = 0; done < m.size; done += kChunk) {
+            const u64 take = std::min<u64>(kChunk, m.size - done);
+            batch.push_back({ m.base + done, Data.data() + done, (size_t)take });
+            if (batch.size() == kBatch || take < kChunk || done + take >= m.size) {
+                const size_t okCount = r.ReadScatter(batch.data(), batch.size());
+                if (okCount < batch.size())
+                    Log::Warn("module read batch: %zu/%zu chunk okundu (kalanlar sifir-dolu delik)",
+                              okCount, batch.size());
+                p.Add((int)batch.size());
+                batch.clear();
+            }
         }
-        p.Add();
-        if (take < kChunk) break;
+    } else {
+        for (u64 done = 0; done < m.size; done += kChunk) {
+            const u64 take = std::min<u64>(kChunk, m.size - done);
+            if (!r.Read(m.base + done, Data.data() + done, (size_t)take)) {
+                Log::Warn("module read hole at +%s (zero-filled)", Hex(done).c_str());
+                // keep zero fill for the missing chunk, continue
+            }
+            p.Add();
+            if (take < kChunk) break;
+        }
     }
     p.Done();
+
+    // A-2 (0.6.8): ELF imaji (Linux ana modulu / Android .so) PE degildir;
+    // snapshot'i kabul et, PE ayristirmasi main.cpp'nin ELF hattina birakilir
+    if (Data.size() >= 4 && Data[0] == 0x7F && Data[1] == 'E' && Data[2] == 'L' && Data[3] == 'F') {
+        elf = true;
+        Base = m.base;
+        Log::Info("ModuleImage(process): %s base=%s size=%s (ELF snapshot; PE parse atlandi)",
+                  Name.c_str(), Hex(Base).c_str(), str::HumanSize(Data.size()).c_str());
+        return true;
+    }
 
     pe = std::make_unique<PEFile>();
     const bool mappedOk = pe->Parse(Data.data(), Data.size(), true);

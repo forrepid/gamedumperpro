@@ -114,10 +114,15 @@ sandbox'ta `--rsp` ile QEMU/emülatör hattı birebir çalışır (rsp fixture 3
 
 ### 5.3 Sonraki dönem önerileri (öncelik sıralı)
 
-1. **B-1 `process_vm_readv` batch okuma** — ModuleImage snapshot'ta iovec
-   toplu okuma (az syscall, hız).
-2. **B-2 ELF dump hattı** — Linux ana modülü ELF olduğundan `--process` ile
-   ELF imaj snapshot → UniFormat tabanlı dump (UE4SO hattı).
+1. ~~**B-1 `process_vm_readv` batch okuma**~~ — **TAMAMLANDI 0.6.8**
+   (bkz. CAPABILITIES 1.32-A1: `IMemoryReader::ReadScatter` + ProcLinux
+   1024-iovec batch + 64x1MB snapshot batch'i + delikte sayfa-granular
+   toparlama).
+2. ~~**B-2 ELF dump hattı**~~ — **TAMAMLANDI 0.6.8** (bkz. CAPABILITIES
+   1.32-A2: `IsElfImage` + `RunElfDumpMode` — `<name>_mapped.so` snapshot +
+   `elf_report.txt` + `result.json`; `UniFormat::ParseElfMapped`/
+   `ParseElfDynSymMapped` (phdr + PT_DYNAMIC + DT_HASH/GNU_HASH); bias
+   otomasyonu EXEC/PIE-glibc/.so-bionic).
 3. **B-3 macOS `mach_vm_read` reader'ı** — entitlement/hip API araştırması +
    kullanıcı macOS makinesinde doğrulama.
 4. **B-4 pidfd tabanlı reader sağlamlığı** — PID reuse yarışını kapat.

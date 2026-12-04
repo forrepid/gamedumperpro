@@ -39,11 +39,13 @@
 // ============================================================================
 
 #include "../src/core/MemoryReader.h"
+#include "../src/file/UniFormat.h"
 #include "../src/utils/Logger.h"
 #include "../src/utils/StrUtil.h"
 
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <unistd.h>
 #include <cstdio>
@@ -244,7 +246,176 @@ int main(int argc, char** argv) {
     CheckTrue("unmapped okuma false", !reader->Read(probe, sink, sizeof(sink)),
               "okuma beklenmedik sekilde basarili");
 
-    // ---- 9) ListLiveProcesses: kendi prosesimizi bul ----
+    // ---- 9) A-1 ReadScatter: coklu aralik tek cagri ----
+    {
+        CheckTrue("SupportsScatter() true", reader->SupportsScatter());
+
+        u8 m1[8] = {}, m2[8] = {}, ck[8] = {}, st[8] = {};
+        std::vector<IMemoryReader::ScatterRange> sc = {
+            { mmapAddr + 0,  m1, 8 },
+            { mmapAddr + 32, ck, 8 },
+            { mmapAddr + 40, st, 8 },
+            { mmapAddr + 24, m2, 8 }, // sayac alani (0x41 dizi)
+        };
+        const size_t okN = reader->ReadScatter(sc.data(), sc.size());
+        CheckTrue("ReadScatter 4/4 aralik", okN == 4, "okunan=" + std::to_string(okN));
+        bool magicOk = ::memcmp(m1, magic.data(), 8) == 0;
+        u64 cookieV = 0; ::memcpy(&cookieV, ck, 8);
+        CheckTrue("scatter aralik-0 sihirli", magicOk);
+        CheckTrue("scatter cookie degeri", cookieV == kCookie);
+        CheckStr("scatter cstring", std::string((const char*)st, st[8 - 1] ? 8 : 8)
+                 .substr(0, 8), "merhaba-");
+
+        // sifir-uzunluk araligi "tam" sayilir
+        IMemoryReader::ScatterRange withZero[] = {
+            { mmapAddr + 0, m1, 8 },
+            { mmapAddr + 4, nullptr, 0 },
+            { mmapAddr + 32, ck, 8 },
+        };
+        const size_t okZ = reader->ReadScatter(withZero, 3);
+        CheckTrue("ReadScatter sifir-uzunluk = 3/3", okZ == 3, "okunan=" + std::to_string(okZ));
+    }
+
+    // ---- 9b) A-1 ReadScatter delikli batch: tam okunmayanlar sayilmaz ----
+    {
+        const u64 holeVa = 0x0000100000000000ull; // kucuk prosesde asla mapli degil
+        u8 a[8] = {}, b[8] = {}, c[8] = {};
+        IMemoryReader::ScatterRange sc[] = {
+            { mmapAddr + 0,  a, 8 },
+            { holeVa,        b, 8 },
+            { mmapAddr + 32, c, 8 },
+        };
+        const size_t okN = reader->ReadScatter(sc, 3);
+        CheckTrue("delikli scatter 2/3 aralik", okN == 2, "okunan=" + std::to_string(okN));
+        CheckTrue("delikli scatter aralik-0 saglam", ::memcmp(a, magic.data(), 8) == 0);
+        u64 cookieV = 0; ::memcpy(&cookieV, c, 8);
+        CheckTrue("delikli scatter aralik-2 saglam", cookieV == kCookie);
+    }
+
+    // ---- 9c) sentetik mapped-ELF: ParseElfMapped + ParseElfDynSymMapped ----
+    {
+        // ELF64 LE DYN: ehdr + 2 phdr (PT_LOAD, PT_DYNAMIC) + data bloklari
+        // layout: ehdr@0, phdrs@64, dynamic@0x100, hash@0x140, symtab@0x160,
+        //         strtab@0x1C0, kod@0x200 (sembol va'leri image-relative)
+        std::vector<u8> elf(0x280, 0);
+        const u64 DYN_OFF = 0x100, HASH_OFF = 0x140, SYM_OFF = 0x160,
+                  STR_OFF = 0x1C0, STR_SIZE = 0x40;
+
+        // ehdr (64 bayt)
+        elf[0] = 0x7F; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2;    // 64-bit
+        elf[5] = 1;    // LE
+        auto W16 = [&](size_t off, u16 v) { elf[off] = v & 0xFF; elf[off+1] = (v >> 8) & 0xFF; };
+        auto W32 = [&](size_t off, u32 v) { for (int i = 0; i < 4; i++) elf[off+i] = (v >> (8*i)) & 0xFF; };
+        auto W64 = [&](size_t off, u64 v) { for (int i = 0; i < 8; i++) elf[off+i] = (v >> (8*i)) & 0xFF; };
+        W16(16, 3);        // e_type = ET_DYN
+        W16(18, 0x3E);     // e_machine = x86-64
+        W64(24, 0x200);    // e_entry
+        W64(0x20, 64);     // e_phoff
+        W16(0x36, 56);     // e_phentsize
+        W16(0x38, 2);      // e_phnum
+        // phdr[0] PT_LOAD: va=0 off=0 filesz=0x280 memsz=0x280 R+X
+        W32(64 + 0, 1); W32(64 + 4, 5);
+        W64(64 + 8, 0); W64(64 + 16, 0); W64(64 + 24, 0x280); W64(64 + 32, 0x280);
+        // phdr[1] PT_DYNAMIC: va=0x100 off=0x100 filesz=96 memsz=96 R+W
+        W32(64 + 56 + 0, 2); W32(64 + 56 + 4, 6);
+        W64(64 + 56 + 8, DYN_OFF); W64(64 + 56 + 16, DYN_OFF);
+        W64(64 + 56 + 24, 96); W64(64 + 56 + 32, 96);
+        // dynamic dizisi (DT_*)
+        struct Dyn { u64 tag, val; };
+        const Dyn dyns[] = {
+            { 4, HASH_OFF },          // DT_HASH
+            { 5, STR_OFF },           // DT_STRTAB
+            { 6, SYM_OFF },           // DT_SYMTAB
+            { 10, STR_SIZE },         // DT_STRSZ
+            { 11, 24 },               // DT_SYMENT
+            { 0, 0 },                 // DT_NULL
+        };
+        for (size_t i = 0; i < sizeof(dyns)/sizeof(Dyn); i++) {
+            W64(DYN_OFF + i*16, dyns[i].tag);
+            W64(DYN_OFF + i*16 + 8, dyns[i].val);
+        }
+        // DT_HASH: nbucket=1, nchain=3, bucket[0]=1, chains={0,2,1}
+        W32(HASH_OFF + 0, 1); W32(HASH_OFF + 4, 3);
+        W32(HASH_OFF + 8, 1);
+        W32(HASH_OFF + 12, 0); W32(HASH_OFF + 16, 2); W32(HASH_OFF + 20, 1);
+        // symtab: [0] null, [1] FUNC GLOBAL va=0x200 name=1 "dumper_probe",
+        //         [2] OBJECT GLOBAL va=0x220 name=14 "dumper_data"
+        auto Sym = [&](size_t off, u32 name, u8 info, u64 val) {
+            W32(off + 0, name); elf[off + 4] = info; elf[off + 5] = 0;
+            W16(off + 6, 1); W64(off + 8, val); W64(off + 16, 16);
+        };
+        Sym(SYM_OFF + 0,  0, 0, 0);
+        Sym(SYM_OFF + 24, 1, 0x12, 0x200); // bind=1 GLOBAL type=2 FUNC
+        Sym(SYM_OFF + 48, 14, 0x11, 0x220); // bind=1 GLOBAL type=1 OBJECT
+        // strtab: "\0dumper_probe\0dumper_data\0"
+        const char* names = "\0dumper_probe\0dumper_data\0"; // 1 + 13 + 12 + 1
+        ::memcpy(elf.data() + STR_OFF, names, 27);
+
+        UniFormat::ElfMappedInfo mi;
+        const bool ok = UniFormat::ParseElfMapped(elf.data(), elf.size(), mi, 0);
+        CheckTrue("sentetik mapped-ELF parse", ok && mi.valid);
+        CheckTrue("sentetik ELF tip DYN", mi.type == "DYN", mi.type);
+        CheckTrue("sentetik ELF 64-bit x86-64", mi.bits == 64 && mi.machine == "x86-64");
+        CheckTrue("sentetik PT_DYNAMIC var", mi.hasDynamic && mi.dynamicCount >= 5);
+        CheckTrue("sentetik DT_HASH tespit", mi.hasDtHash);
+        CheckTrue("sentetik symtab offset", mi.symTabOff == SYM_OFF,
+                  "got=" + Hex(mi.symTabOff) + " want=" + Hex(SYM_OFF));
+        CheckTrue("sentetik strtab offset", mi.strTabOff == STR_OFF);
+
+        std::vector<ElfDynSym> syms;
+        u32 total = 0;
+        UniFormat::ParseElfDynSymMapped(elf.data(), elf.size(), mi, syms, 16, &total);
+        CheckTrue("sentetik dynsym toplam=3", total == 3, "total=" + std::to_string(total));
+        CheckTrue("sentetik dynsym cikti>=2", syms.size() >= 2, "syms=" + std::to_string(syms.size()));
+        bool probeOk = false, dataOk = false;
+        for (const ElfDynSym& s : syms) {
+            if (s.name == "dumper_probe") probeOk = (s.type == "FUNC" && s.bind == "GLOBAL" && s.value == 0x200);
+            if (s.name == "dumper_data")  dataOk  = (s.type == "OBJECT" && s.value == 0x220);
+        }
+        CheckTrue("sentetik dumper_probe FUNC/GLOBAL@0x200", probeOk);
+        CheckTrue("sentetik dumper_data OBJECT@0x220", dataOk);
+    }
+
+    // ---- 9d) A-2 ModuleImage::LoadFromReader -> ELF snapshot (cocuk exe) ----
+    {
+        const std::vector<ModuleInfo> mods = reader->Modules();
+        const ModuleInfo* exeMod = nullptr;
+        for (const ModuleInfo& m : mods) {
+            if (m.name == selfBase) { exeMod = &m; break; }
+        }
+        CheckTrue("cocuk exe modulu bulundu", exeMod != nullptr, "mods=" + std::to_string(mods.size()));
+        if (exeMod) {
+            ModuleImage img;
+            const bool ok = img.LoadFromReader(*reader, *exeMod);
+            CheckTrue("ModuleImage LoadFromReader (ELF)", ok, img.pe ? "" : "pe yok (ELF bekleniyor)");
+            CheckTrue("IsElfImage() true", ok && img.IsElfImage());
+            CheckTrue("ELF snapshot PE parse atlandi", ok && img.pe == nullptr);
+
+            // mapped-ELF facts snapshot uzerinde (uniform layout; DYN pie)
+            UniFormat::ElfMappedInfo mi;
+            UniFormat::ParseElfMapped(img.Data.data(), img.Data.size(), mi, 0);
+            CheckTrue("snapshot mapped-ELF gecerli", mi.valid && mi.phdrCount >= 1,
+                      "phdr=" + std::to_string(mi.phdrCount));
+            bool dynType = (mi.type == "DYN" || mi.type == "EXEC");
+            CheckTrue("snapshot ELF tip DYN/EXEC", dynType, mi.type);
+
+            // snapshot'i diske yaz + boyut dogrulama (Il2CppDumper kaynak akisi)
+            ::mkdir("tests", 0755);
+            ::mkdir("tests/tmp", 0755);
+            const std::string snapPath = "tests/tmp/elf_snapshot_test.so";
+            FILE* f = std::fopen(snapPath.c_str(), "wb");
+            bool wrote = false;
+            if (f) {
+                wrote = std::fwrite(img.Data.data(), 1, img.Data.size(), f) == img.Data.size();
+                std::fclose(f);
+            }
+            CheckTrue("snapshot diske yazildi", wrote && img.Data.size() > 0,
+                      snapPath + " size=" + std::to_string(img.Data.size()));
+        }
+    }
+
+    // ---- 10) ListLiveProcesses: kendi prosesimizi bul ----
     const std::vector<ProcessListEntry> list = ListLiveProcesses(false, 0);
     CheckTrue("ListLiveProcesses bos degil", !list.empty(), "count=0");
     const ProcessListEntry* self = nullptr;

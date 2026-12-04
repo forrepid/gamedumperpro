@@ -12,7 +12,7 @@
 
 namespace dumper {
 
-constexpr const char* kDumperProVersion = "0.6.7";
+constexpr const char* kDumperProVersion = "0.6.8";
 
 // Tek UFunction kaydi (UEContext'siz durabilen duz veri; unit-test edilebilir)
 struct FuncJsonParam {

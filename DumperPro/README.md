@@ -211,6 +211,10 @@ The MinGW build is statically linked (`-static -static-libgcc -static-libstdc++`
 Notes:
 - The tool targets Windows; the process reader backends use the WinAPI. Building on a
   non-Windows host emits a CMake warning and excludes the Win32 reader backends.
+- Linux hosts: the process reader uses `/proc/<pid>/mem` (`--process`/`--pid`
+  work natively; 0.6.6). `process_vm_readv` scatter/batch snapshot + the ELF
+  live snapshot line (`--pid <pid>` / `--module libX.so` -> `_mapped.so` +
+  `elf_report.txt`) shipped in 0.6.8 (docs/CROSSPLATFORM.md).
 - CMake 3.16 or newer.
 
 ## Usage

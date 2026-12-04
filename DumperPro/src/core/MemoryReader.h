@@ -16,6 +16,29 @@ public:
     virtual ~IMemoryReader() = default;
 
     virtual bool Read(u64 va, void* out, size_t size) = 0;
+
+    // --- A-1 (0.6.8): scatter/batch okuma ----------------------------------
+    // Tek cagrida birden cok aralik okumak icin toplu katman (Linux'ta
+    // process_vm_readv iovec; diger backend'lerde varsayilan sira cagriyla
+    // Read() dongusu). Sozlesme:
+    //   - ranges[i] = {va, dst, len}; araliklar birbirinden bagimsizdir
+    //     (siralama zorunlu degil, cakisma tanimlanmamis).
+    //   - Dondurulen deger: TAM okunan aralik sayisi (bir aralikta eksik bayt
+    //     varsa o aralik sayilmaz). Hatali/kismi araliklarin dst icerigi
+    //     tanimsizdir (cagiran sifir-doldurmayi ModuleImage modelindeki gibi
+    //     kendisi yapabilir; ProcLinuxReader sub-hole'larda sifir doldurur).
+    //   - Son okunabilir araliktan sonra durur (ilk hata kalanlari iptal
+    //     etmez; kalanlar tekil denemeyle toparlanir).
+    struct ScatterRange {
+        u64    va;
+        void*  dst;
+        size_t len;
+    };
+    virtual size_t ReadScatter(ScatterRange* ranges, size_t count);
+    // ReadScatter'in yerel (syscall) toplu okuma ile uygulandigini bildirir;
+    // ModuleImage snapshot bu durumda cagri sayisini azaltmak icin batch'e gecer
+    virtual bool SupportsScatter() const { return false; }
+
     virtual bool Write(u64 va, const void* data, size_t size) { (void)va; (void)data; (void)size; return false; }
     virtual std::vector<ModuleInfo> Modules() = 0;
     virtual u64 MainModuleBase() = 0;
@@ -89,9 +112,14 @@ public:
     u64 Base = 0;               // runtime base (process) or preferred ImageBase (file)
     std::vector<u8> Data;       // memory-image layout
     std::unique_ptr<PEFile> pe; // parsed from raw buffer (file mode) or mapped buffer (process mode)
+    bool elf = false;           // A-2 (0.6.8): snapshot bir ELF imaji (PE degil)
 
     bool LoadFromFile(const fs::path& file);
     bool LoadFromReader(IMemoryReader& r, const ModuleInfo& m);
+
+    // A-2 (0.6.8): snapshot ELF mi? (0x7F 'E' 'L' 'F' magic; PE degil)
+    // ELF durumunda pe == nullptr kalir; main.cpp RunElfDumpMode hattina gider
+    inline bool IsElfImage() const { return elf; }
 
     // mapped (bellek) imajini RAW PE dosya duzenine geri acar (canli IL2CPP hatti).
     // Il2CppBinaryMatch::Match PE dosya layout'u bekler (RVA != file offset);

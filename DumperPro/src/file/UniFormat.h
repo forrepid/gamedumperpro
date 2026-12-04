@@ -78,6 +78,55 @@ public:
     static u32 ParseElfDynSym(const u8* d, size_t sz, const ElfInfo& elf,
                               std::vector<ElfDynSym>& out, size_t cap = 128);
 
+    // --- A-2 (0.6.8): mapped (canli snapshot) ELF hatti -----------------------
+    // Canli proses snapshot'inda section header tablosu YOKTUR (yuklenmez);
+    // bilgi program header'lari (PT_LOAD/PT_DYNAMIC) ve dynamic dizisinden
+    // (DT_SYMTAB/DT_STRTAB/DT_HASH/DT_GNU_HASH) cikarilir.
+    struct ElfPhdr {
+        std::string typeName;  // LOAD | DYNAMIC | INTERP | NOTE | GNU_STACK | ...
+        u32    flags = 0;      // PF_X=4, PF_W=2, PF_R=1
+        u64    va = 0;         // p_vaddr (ham; DYN icin image-relative)
+        u64    off = 0;        // mapped snapshot offset = p_vaddr - bias
+        u64    filesz = 0;
+        u64    memsz = 0;
+        bool   exec = false;
+        bool   write = false;
+        bool   read = false;
+    };
+
+    struct ElfMappedInfo {
+        bool valid = false;
+        int  bits = 0;              // 32 | 64
+        std::string endian;         // LE | BE
+        std::string machine;        // "x86-64", "AArch64", ...
+        std::string type;           // EXEC | DYN | ...
+        u64  entryPoint = 0;
+        u32  phdrCount = 0;
+        std::vector<ElfPhdr> phdrs; // cap 32
+        bool hasDynamic = false;
+        u32  dynamicCount = 0;
+        u64  symTabOff = 0;         // snapshot offset (raw - bias)
+        u64  strTabOff = 0;
+        u64  strTabSize = 0;
+        u32  symEntSize = 0;        // DT_SYMENT (0 = varsayilan)
+        bool hasDtHash = false;     // DT_HASH (nchain = toplam sembol)
+        bool hasDtGnuHash = false;  // DT_GNU_HASH (bucket/chain yuruyusu)
+        u64  hashOff = 0;
+        u64  gnuHashOff = 0;
+    };
+
+    // bias: EXEC (non-PIE) hedeflerde calisma-zamani taban adresi (d_val ham
+    // mutlak VA'dir); DYN (.so/PIE) icin 0 (d_val zaten image-relative).
+    static bool ParseElfMapped(const u8* d, size_t sz, ElfMappedInfo& out, u64 bias = 0);
+
+    // mapped dynsym cikarimi: toplam sayi DT_HASH nchain > DT_GNU_HASH yuruyusu
+    // > sezgisel tarama sirasiyla bulunur; out cap ile sinirli, total toplam.
+    // symTabOff/strTabOff snapshot offset'i; value = ham st_value (DYN:
+    // image-relative -> calisma VA = base + st_value; EXEC: zaten mutlak).
+    static u32 ParseElfDynSymMapped(const u8* d, size_t sz, const ElfMappedInfo& mi,
+                                    std::vector<ElfDynSym>& out, size_t cap,
+                                    u32* total = nullptr, size_t sampleCap = 0);
+
     // --- yeni: DEX string havuzu (string_data_item + MUTF-8) ---
     static bool ParseDexStrings(const u8* d, size_t sz, DexStrings& out,
                                 size_t sampleCap = 40, size_t scanCap = 4096);

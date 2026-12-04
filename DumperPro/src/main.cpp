@@ -1082,6 +1082,142 @@ static int RunXrefMode(const Options& opt) {
 }
 
 // ---------------------------------------------------------------------------
+// A-2 (0.6.8): ELF canli snapshot hatti (--process/--pid Linux'ta ana modul
+// ELF'tir; PE pipeline'i yerine bu hat calisir).
+// Ciktilar: <name>_mapped.so (uniform snapshot; Il2CppDumper/UE4SO uyumlu
+// kaynak), elf_report.txt, result.json.
+// ---------------------------------------------------------------------------
+static int RunElfDumpMode(const Options& opt, IMemoryReader& reader,
+                          const ModuleInfo& targetMod, ModuleImage& mod) {
+    Log::Banner("DumperPro - ELF Canli Snapshot (A-2 hatti)");
+
+    std::vector<UeVersionHit> ueHits;
+    ueHits = UniFormat::UeVersionStrings(mod.Data.data(), mod.Data.size(), 8);
+
+    // mapped ELF facts. bias = calisma-zamani taban adresi (her zaman Base):
+    // - EXEC (non-PIE): d_val/p_vaddr mutlak link VA'si -> offset = val - Base
+    // - PIE/glibc (Linux exe): .dynamic isaretcalari rtld tarafindan relocate
+    //   edilir -> DT_* degerleri calisma VA'si (val >= Base) -> val - Base
+    // - .so/bionic (Android): .dynamic relocate edilmez -> d_val image-
+    //   relative (val < Base) -> val oldugu gibi kullanilir
+    // ParseElfMapped bu uc durumu "val >= bias ? val - bias : val" kuraliyle
+    // otomatik ayirt eder; bias=Base gecisi hepsini dogru cozumler.
+    UniFormat::ElfMappedInfo mi;
+    UniFormat::ParseElfMapped(mod.Data.data(), mod.Data.size(), mi, mod.Base);
+    if (!mi.valid) {
+        FailWithHint("ELF snapshot cozumlenemedi (kafalari bozuk?)", "try --verbose");
+        return 4;
+    }
+
+    // dynsym: toplam + ilk N sembol
+    std::vector<ElfDynSym> syms;
+    u32 symTotal = 0;
+    UniFormat::ParseElfDynSymMapped(mod.Data.data(), mod.Data.size(), mi,
+                                    syms, 64, &symTotal, 4096);
+
+    // output dizini
+    const std::string stem = str::SanitizeIdent(mod.Name);
+    fs::path outDir = opt.outDir.empty()
+        ? fs::path("DumperPro_Out") / (stem + "_elf_" + TimeStampDir())
+        : opt.outDir;
+    std::error_code ec;
+    fs::create_directories(outDir, ec);
+
+    // 1) uniform snapshot'i diske yaz (Il2CppDumper/UE4SO/baska araclara kaynak)
+    const fs::path dumpPath = outDir / (stem + "_mapped.so");
+    {
+        std::ofstream out(dumpPath, std::ios::binary | std::ios::trunc);
+        if (!out.good()) { FailWithHint("cannot write: " + dumpPath.string(), ""); return 2; }
+        out.write((const char*)mod.Data.data(), (std::streamsize)mod.Data.size());
+    }
+    Log::Ok("Snapshot yazildi: %s (%s)", dumpPath.string().c_str(),
+            str::HumanSize(mod.Data.size()).c_str());
+
+    // 2) rapor
+    std::string R;
+    auto line = [&](const std::string& s) { R += s + "\n"; };
+    line("================================================================");
+    line(" DumperPro - ELF Canli Snapshot Raporu (A-2, 0.6.8)");
+    line("================================================================");
+    line("Hedef        : " + reader.TargetName() + (opt.pid ? (" (pid " + std::to_string(opt.pid) + ")") : ""));
+    line("Modul        : " + mod.Name + "  base=" + Hex(mod.Base));
+    line("Snapshot     : " + str::HumanSize(mod.Data.size()) + " (mapped/uniform; offset == va - base)");
+    line("Mimari       : " + std::to_string(mi.bits) + "-bit " + mi.machine + " (" + mi.endian + ")");
+    line("Tip          : " + mi.type + (mi.type == "DYN" ? " (PIE / .so)" : " (non-PIE)"));
+    line("Entry        : " + Hex(mi.entryPoint));
+    line("PT_LOAD      : " + std::to_string(std::count_if(mi.phdrs.begin(), mi.phdrs.end(),
+                                    [](const UniFormat::ElfPhdr& p) { return p.typeName == "LOAD"; })) + " segment");
+    size_t shown = 0;
+    for (const UniFormat::ElfPhdr& p : mi.phdrs) {
+        if (p.typeName != "LOAD" || shown >= 8) continue;
+        char b[192];
+        snprintf(b, sizeof(b), "  %-8s va=%s off=%s filesz=%s memsz=%s %s%s%s",
+                 p.typeName.c_str(), Hex(p.va).c_str(), Hex(p.off).c_str(),
+                 Hex(p.filesz).c_str(), Hex(p.memsz).c_str(),
+                 p.read ? "R" : "-", p.write ? "W" : "-", p.exec ? "X" : "-");
+        line(b);
+        shown++;
+    }
+    line("PT_DYNAMIC   : " + std::string(mi.hasDynamic ? "var" : "yok") +
+         " (" + std::to_string(mi.dynamicCount) + " girisi)");
+    if (mi.hasDynamic) {
+        line("  symtab@   : " + Hex(mi.symTabOff) + "  strtab@: " + Hex(mi.strTabOff) +
+             " (strsz=" + Hex(mi.strTabSize) + ")");
+        line("  hash      : DT_HASH=" + std::string(mi.hasDtHash ? "var" : "yok") +
+             "  DT_GNU_HASH=" + std::string(mi.hasDtGnuHash ? "var" : "yok"));
+    }
+    line("Semboller    : toplam " + std::to_string(symTotal) +
+         " dynsym; ilk " + std::to_string(syms.size()) + ":");
+    for (const ElfDynSym& s : syms) {
+        char b[256];
+        // st_value == 0 -> tanimsiz import (PLT uzerinden); tanimliyse runtime VA
+        const u64 va = s.value ? (mi.type == "DYN" ? mod.Base + s.value : s.value) : 0;
+        snprintf(b, sizeof(b), "  %-32s %-7s %-6s %s",
+                 s.name.c_str(), s.type.c_str(), s.bind.c_str(),
+                 va ? Hex(va).c_str() : "(import)");
+        line(b);
+    }
+    if (!ueHits.empty()) {
+        const UeVersionHit& h = ueHits.front();
+        line("UE surumu    : " + h.raw + " (bellek dizesi)");
+    }
+    const std::string nameLower = str::Lower(mod.Name);
+    if (nameLower.find("gameassembly") != std::string::npos) {
+        line("Il2Cpp       : GameAssembly benzeri modul; --metadata ile eslestirilebilir");
+        line("Ileri adim   : --file <bu-snapshot> --metadata global-metadata.dat");
+    } else {
+        line("Ileri adim   : --file " + dumpPath.string() + "  (tam statik analiz)");
+        line("               --file " + dumpPath.string() + " --graph  (cagri grafigi)");
+    }
+    line("================================================================");
+
+    Log::Raw(R);
+    {
+        const fs::path p = outDir / "elf_report.txt";
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (out.good()) out << R;
+        Log::Ok("Rapor yazildi: %s", p.string().c_str());
+    }
+
+    // 3) result.json (web platform manifesti; status=elf-dump)
+    ResultManifest rm;
+    FillRunMode(opt, rm);
+    rm.game = stem;
+    rm.ueVer = ueHits.empty() ? "" : ueHits.front().raw;
+    rm.moduleName = mod.Name;
+    rm.moduleBase = mod.Base;
+    rm.moduleSize = mod.Data.size();
+    rm.status = "elf-dump";
+    rm.artifacts = { dumpPath.filename().string(), "elf_report.txt" };
+    if (WriteResultManifest(outDir / "result.json", rm))
+        Log::Ok("result.json yazildi (web platform import manifesti, status=elf-dump)");
+
+    (void)targetMod;
+    Log::Ok("ELF snapshot hatti tamam");
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // --hex modu: live code/hex/byte/binary/AOB view-editor-save
 // ---------------------------------------------------------------------------
 static bool ParseOffRows(const std::string& spec, u64& off, int& rows) {
@@ -1524,6 +1660,13 @@ int main(int argc, char** argv) {
     } else {
         Log::Info("Module: %s base=0x%llX size=%s", mod.Name.c_str(),
                   (unsigned long long)mod.Base, str::HumanSize(mod.Data.size()).c_str());
+    }
+
+    // ---- A-2 (0.6.8): ELF canli snapshot hatti (Linux ana modulu ELF'tir) ----
+    // PE pipeline'i (VersionDetector/SDK) x64 PE bekler; ELF imajda bu hat
+    // devreye girer: uniform snapshot diske + mapped-ELF raporu + result.json
+    if (mod.IsElfImage()) {
+        return RunElfDumpMode(opt, *reader, targetMod, mod);
     }
 
     // ---- version ----

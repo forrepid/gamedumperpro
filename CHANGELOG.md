@@ -2,6 +2,52 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.6.8] — 2026-12-04
+
+### Eklendi — Scatter/batch okuma (A-1) + ELF canlı snapshot hattı (A-2)
+
+**Neden:** Öneri havuzu 2.4'ün "önce bunlar" sırasındaki iki maddesi: A-1
+("`process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot
+hızlandırma") ve A-2 ("ELF dump hattı: `--process` Linux'ta ELF ana modül
+snapshot → UE4SO tarzı çıktı").
+
+- **A-1 `IMemoryReader::ReadScatter`**: yeni toplu okuma sözleşmesi
+  (`ScatterRange*` + tam okunan aralık sayısı; kismi aralıklar sayılmaz) +
+  `SupportsScatter()`. `ProcLinuxReader` tek `process_vm_readv` çağrısında
+  1024 aralığa kadar okur (IOV_MAX); `ModuleImage::LoadFromReader` snapshot
+  artık 64×1 MB chunk'i tek syscall'da alıyor (500 MB modül: 500 pread → 8
+  ReadScatter). EINTR yeniden deneme, ENOSYS/EINVAL'de otomatik sıra
+  okumaya düşüş (eski kernel), delikli batch'te sayfa (4 KiB) granulariteyle
+  tekil toparlama — alt-delik sayfalar sıfır doldurulur, delikten sonraki
+  aralıklar tekil denemeyle toparlanır. Windows/kernel/leech/rsp
+  reader'ları default sıra döngüsünden yararlanır (davranış değişmedi).
+- **A-2 ELF canlı snapshot hattı**: Linux'ta ana modül PE değil ELF olduğu
+  için eski akış "module image is not a x64 PE" ile kesiliyordu. Yeni
+  `ModuleImage::IsElfImage()` + `main.cpp RunElfDumpMode`: `<name>_mapped.so`
+  (uniform snapshot; Il2CppDumper/UE4SO kaynak), `elf_report.txt` (Türkçe
+  rapor: mimari/tip/entry/PT_LOAD/PT_DYNAMIC/dynsym/UE sürüm dizesi/IL2CPP
+  ipucu/ileri-adım komutları), `result.json` (status=elf-dump).
+- **Yeni UniFormat mapped-ELF çözümleyicileri**: `ParseElfMapped` (Ehdr/phdr/
+  PT_LOAD/PT_DYNAMIC facts) + `ParseElfDynSymMapped` (dynsym çıkartımı;
+  toplam sayı DT_HASH nchain → DT_GNU_HASH bucket/chain yürüyüşü → sezgisel
+  tarama). Bias otomasyonu tek kural ("val >= bias ? val - bias : val") ile
+  üç senaryoyu çözer: EXEC non-PIE (mutlak link VA), PIE exe + glibc (rtld
+  `.dynamic` işaretçilerini relocate eder → çalışma VA), .so + bionic
+  (relocate edilmez → image-relative).
+- **Linux modül tabanı düzeltmesi**: ProcLinuxReader modül gruplaması artık
+  tüm izinli aralıkların min-başlangıcını alıyor (yalnızca 'x' aralıkları
+  tabanı .text'e kaydırıyordu; ELF başlığı r--p headers segmentinde yasar);
+  modül sayımı için yolun en az bir 'x' aralığı şartı korundu (locale-archive
+  gibi salt-veri eşlemeler modül sayılmaz).
+- **Doğrulama**: `tests/proclinux_harness.cpp` 21 → 48 check (**48/48
+  PASS**): ReadScatter çoklu aralık/sıfır-uzunluk/delikli-batch, sentetik
+  mapped-ELF fixture (DYN tipi, DT_HASH nchain=3, sembol ad/tip/bağ/value
+  birebir), çocuk exe ELF snapshot (IsElfImage + mapped parse + diske
+  yazım); e2e: `--pid <sleep>` (PIE exe, 69 dynsym GNU-hash) + `--module
+  libc.so` (1.90 MB snapshot, 3162 dynsym DT_HASH, runtime VA'li semboller);
+  regresyonlar graph 60/60, xref 44/44, fn/cdo/sig_shape/bp + pak e2e tümü
+  PASS; sürüm 0.6.8.
+
 ## [0.6.7] — 2026-12-04
 
 ### Eklendi — String/API xref ters indeks (`--graph-xref`) + anti-cheat/packer raporu genişletmesi

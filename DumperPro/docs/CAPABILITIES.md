@@ -737,6 +737,65 @@ bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine").
   StaticAnalyzer hatti degismeden genisletildi; yeni ipuclarinin UI/CLI
   raporuna dustugu CLI e2e ile gozlendi.
 
+### 1.32 Scatter/batch okuma + ELF canli snapshot hatti (YENI - TAMAMLANDI 0.6.8)
+
+Roadmap 2.4 oneri havuzu A-1 ("process_vm_readv toplu (iovec) okuma ile
+ModuleImage snapshot hizlandirma") + A-2 ("ELF dump hatti: --process
+Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti").
+
+**A-1 - ReadScatter (process_vm_readv iovec toplu okuma):**
+
+- `IMemoryReader` yeni sozlesme: `ReadScatter(ScatterRange*, count)` (donduren
+  deger = TAM okunan aralik sayisi; kismi araliklar sayilmaz) +
+  `SupportsScatter()` (default false; sira cagriyla Read() dongusu).
+- `ProcLinuxReader` override: tek `process_vm_readv` cagrisinda 1024 araliga
+  kadar (IOV_MAX); ModuleImage snapshot artik 64x1MB chunk'i tek syscall'da
+  okur (500 MB modul: 500 pread -> 8 ReadScatter). EINTR yeniden deneme,
+  ENOSYS/EINVAL'de otomatik sira okumaya dusus (eski kernel), delikli
+  batch'te durulan araliktan itibaren sayfa (4 KiB) granulariteyle tekil
+  toparlama (PagedRecover) - alt-delik sayfalar sifir doldurulur, delikten
+  sonraki araliklar tekrar okunabilir olabildigi icin tekil denemeyle
+  toparlanir.
+- Windows dali: default sira dongusu (ReadProcessMemory zaten aralik basina
+  bir cagri; davranis degismedi), kernel/leech/rsp reader'lari default'tan
+  yararlanir.
+- `ModuleImage::LoadFromReader` toplu yolu kullanir (SupportsScatter ise
+  kBatch=64 chunk/cagri); delik uyarisi ayni.
+
+**A-2 - ELF canli snapshot hatti (--process/--pid, Linux):**
+
+- Linux'ta ana modul PE degil ELF'tir; eski akis "module image is not a x64
+  PE" ile kesiliyordu. Yeni: `ModuleImage::IsElfImage()` - snapshot ELF
+  magic'te PE parse atlanir, `main.cpp` ELF hattina yonlenir
+  (`RunElfDumpMode`).
+- Ciktilar: `<name>_mapped.so` (uniform mapped snapshot; Il2CppDumper/
+  UE4SO/baska araclara dogrudan kaynak), `elf_report.txt` (Turkce rapor:
+  mimari/tip/entry/PT_LOAD listesi/PT_DYNAMIC facts/dynsym listesi/UE
+  surum dizesi/IL2CPP ipucu/ileri-adim komutlari), `result.json`
+  (status=elf-dump web manifesti).
+- Yeni UniFormat mapped-ELF cozumleyicileri (section header tablosu mapped
+  bellekte YOKTUR; program header + PT_DYNAMIC uzerinden):
+  `ParseElfMapped(d, sz, out, bias)` - Ehdr/phdr/PT_LOAD/PT_DYNAMIC facts;
+  `ParseElfDynSymMapped(...)` - dynsym cikarimi; toplam sayi DT_HASH nchain >
+  DT_GNU_HASH bucket/chain yuruyusu > sezgisel tarama sirasiyla bulunur.
+- Bias otomasyonu (uc senaryo tek kural "val >= bias ? val - bias : val"):
+  EXEC non-PIE (mutlak link VA), PIE exe + glibc (rtld .dynamic isaretcalarini
+  relocate eder -> calisma VA), .so + bionic (relocate edilmez -> image-
+  relative); hepsi bias=mod.Base ile dogru cozumlenir.
+- Linux modul tabani duzeltmesi: ProcLinuxReader modul gruplamasi artik
+  tum izinli araliklarin min-baslangicini alir (yalnizca 'x' araliklari
+  tabani .text'e kayiyordu; ELF basligi r--p headers segmentinde). Modul
+  sayilmasi icin yolun en az bir 'x' araligi sarti korundu (locale-archive
+  gibi salt-veri eslemeler modul sayilmaz).
+- Dogrulama: `tests/proclinux_harness.cpp` 21 -> 48 check (48/48 PASS):
+  ReadScatter coklu aralik/sifir-uzunluk/delikli-batch, sentetik mapped-ELF
+  fixture (ParseElfMapped + ParseElfDynSymMapped: DYN tipi, DT_HASH nchain=3,
+  dumper_probe FUNC/GLOBAL@0x200, dumper_data OBJECT@0x220), cocuk exe ELF
+  snapshot (IsElfImage + mapped parse + diske yazim); e2e: `--pid <sleep>`
+  (PIE exe, 69 dynsym GNU-hash) + `--module libc.so` (1.90 MB snapshot,
+  3162 dynsym DT_HASH, runtime VA'li semboller); regresyonlar graph 60/60,
+  xref 44/44, fn/cdo/sig_shape/bp + pak e2e PASS.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -754,8 +813,10 @@ bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine").
       - **TAMAMLANDI** (bkz. 1.13)
 - [x] AXML manifest cozumlemesi gercek AOSP agac modeliyle (chunk yuruyusu +
       string havuzu + agac + Res_value) - **TAMAMLANDI** (bkz. 1.17)
-- [ ] Dummy DLL uretimi (Il2CppDumper hizasi; yonlendirilebilir C#
-      assembly yazici gerektirir - orta vadeye tasindi)
+- [x] Dummy DLL uretimi (Il2CppDumper hizasi; yonlendirilebilir C#
+      assembly yazici gerektirir) - **TAMAMLANDI** (orta vade 2.2'de
+      gerceklesti; bkz. 1.22 ECMA-335 AsmWriter - bayat kisa-vade
+      satiri kapatildi, kayit 2.2'de)
 - [x] metadataUsages string->adres baglamasi (slot cell VA + literal degerleri)
       - **TAMAMLANDI** (kod ilk surumden beri tam: metadata list/pair decode v19..
       24.5, 6 usage tipi cozumu, il2cpp_usages.txt + script.json ScriptMetadata;
@@ -777,6 +838,17 @@ bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine").
 - [x] Anti-cheat/packer koruma raporu genisletmesi (oneri havuzu B-6) -
       **TAMAMLANDI** (bkz. 1.31: 15 anti-cheat imzasi + anti-debug API
       tespiti + genisletilmis packer bolum imzalari + web hizalamasi)
+- [x] process_vm_readv iovec toplu okuma ile ModuleImage snapshot
+      hizlandirma (oneri havuzu A-1 / CROSSPLATFORM 5.3 B-1) -
+      **TAMAMLANDI** (bkz. 1.32-A1: IMemoryReader::ReadScatter + ProcLinux
+      process_vm_readv 1024-iovec batch + 64x1MB snapshot batch'i + delikte
+      sayfa-granular toparlama; proclinux harness 48/48)
+- [x] ELF dump hatti: --process Linux'ta ELF ana modul snapshot -> UE4SO
+      tarzi cikti (oneri havuzu A-2 / CROSSPLATFORM 5.3 B-2) -
+      **TAMAMLANDI** (bkz. 1.32-A2: IsElfImage hatti + RunElfDumpMode
+      (_mapped.so + elf_report.txt + result.json) + ParseElfMapped/
+      ParseElfDynSymMapped (phdr + PT_DYNAMIC, DT_HASH/GNU_HASH); e2e sleep
+      PIE exe 69 dynsym + libc.so 1.90 MB 3162 dynsym)
 
 ### 2.2 Orta vade
 - [x] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
@@ -834,10 +906,10 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 
 **A - Mevcutlari gelistirme (dusuk risk, yuksek kazanim; once bunlar):**
 
-| # | Oneri | Bagli modul | Neden/etki |
-|---|---|---|---|
-| A-1 | `process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot hizlandirma | MemoryReader/LinuxProc | snapshot süresi dusus; B-1 (CROSSPLATFORM 5.3) |
-| A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) |
+| # | Oneri | Bagli modul | Neden/etki | Durum |
+|---|---|---|---|---|
+| A-1 | `process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot hizlandirma | MemoryReader/LinuxProc | snapshot süresi dusus; B-1 (CROSSPLATFORM 5.3) | **TAMAMLANDI 0.6.8** (bkz. 1.32-A1) |
+| A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) | **TAMAMLANDI 0.6.8** (bkz. 1.32-A2) |
 | A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + 16-bit modrm E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam |
 | A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | web GUI olmadan da graf goruntuleme |
