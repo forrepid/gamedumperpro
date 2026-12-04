@@ -214,7 +214,40 @@ ile sınırlanır (üst kap 512 MiB).
 
 ---
 
-## 6. Sorun giderme
+## 6. Sürücü imzalama ve yükleme (v0.6.4 - KERNEL.md sözleşmesi için)
+
+KERNEL.md sözleşmesini uygulayan bir çekirdek sürücüsünü dağıtırken/yüklerken
+üç PowerShell kitidir (RESEARCH.md bölüm 4 akışı):
+
+| Script | İş |
+|---|---|
+| `sign.ps1` | `TestCert`: self-signed kod-imza sertifikası üretir; `Sign`: .sys/.cat/.dll imzalar (`signtool /fd SHA256 /td SHA256 /tr TSA /ds`); `Verify`: imza doğrulama |
+| `make-cab.ps1` | .inf/.sys/.cat/.dll → tek `.cab` (Microsoft Hardware Dev Center **attestation signing** gönderimi; WHQL/HLK testi gerekmez) |
+| `install-driver.ps1` | test-signing akışı (sertifika Root+TrustedPeople + `bcdedit testsigning on` notu) veya attestation akışı; `pnputil /add-driver` + `sc create/start`; `-Uninstall` kaldırma |
+
+Test-signing akışı:
+
+```bat
+powershell -ExecutionPolicy Bypass -File sign.ps1 -Mode TestCert
+powershell -ExecutionPolicy Bypass -File sign.ps1 -Mode Sign -Path .\driver -CertThumbprint <TP>
+powershell -ExecutionPolicy Bypass -File install-driver.ps1 -Path .\driver -Mode TestSigning -CertFile test.cer
+```
+
+Attestation akışı (dağıtılabilir imza):
+
+```bat
+powershell -ExecutionPolicy Bypass -File make-cab.ps1 -Path .\driver -OutName DumperProDrv
+rem cab'i Hardware Dev Center'a yukleyin; imzali .sys/.cat geri dondugunde:
+powershell -ExecutionPolicy Bypass -File install-driver.ps1 -Path .\driver -Mode Attestation
+```
+
+**HVCI/Secure Boot uyarisi:** Sistem bütünlüğü açık (HVCI), Secure Boot veya
+Smart App Control hedeflerde **test-signing yeterli değildir**; çekirdek
+sürücü bu hedeflerde Microsoft attestation imzası ile yüklenmelidir.
+Test signing yalnızca kendi makinenizde özel hata ayıklama içindir; sistem
+geneline `testsigning on` açmak bir güvenlik dengesidir (docs/KERNEL.md §5).
+
+## 6a. Sorun giderme
 
 | Belirti | Olası neden | Çözüm |
 |---|---|---|
@@ -255,6 +288,9 @@ ile sınırlanır (üst kap 512 MiB).
 | `build.bat` | MSVC (x64, C++20, /O2, /MP) derleme scripti → `DumperPro.exe`; VS 2026/2022/2019 otomatik tespit (vswhere + bilinen yollar) |
 | `get-leechcore.ps1` | Resmi MemProcFS sürümünden `leechcore.dll` indirme/yerleştirme |
 | `test-device.bat` | 4 adımlı otomatik test baterisi ([TEST 1/4]..[TEST 4/4], PASS/FAIL özeti) |
+| `sign.ps1` | Sürücü imzalama (TestCert/Sign/Verify modları; signtool otomatik tespit) |
+| `make-cab.ps1` | Dev Center attestation paketleme (.inf/.sys/.cat → .cab) |
+| `install-driver.ps1` | Sürücü yükleme/kaldırma (pnputil + sc; test-signing/attestation modları) |
 | `README.md` | Bu dosya |
 
 Derin/ek testler: `docs/LEECH.md` §9 (Linux canlı doğrulama kaydı) ve repo

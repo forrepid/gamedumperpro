@@ -224,6 +224,14 @@ driver implementing this contract you need either:
   `bcdedit /set testsigning on` (then reboot; the desktop shows a test-mode watermark), and
   sign the driver with a self-generated certificate trusted on that machine.
 
+Ready-made tooling for both paths ships in `windows/` (RESEARCH.md section 4):
+`sign.ps1` (TestCert / Sign / Verify via signtool), `make-cab.ps1` (Hardware
+Dev Center attestation `.cab` packaging - no HLK test required), and
+`install-driver.ps1` (certificate stores + `pnputil` install + `sc create/start`,
+with an `-Uninstall` path). See `windows/README.md` section 6. Note: on HVCI /
+Secure Boot / Smart App Control targets, test signing is NOT sufficient - use
+the attestation flow.
+
 Test signing is appropriate for private debugging/dumping on machines you control. It is not a
 distribution mechanism, and enabling it system-wide is itself a security trade-off you should
 understand before doing it.

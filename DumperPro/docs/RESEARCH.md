@@ -89,6 +89,15 @@ RSA-anahtarli sifreleme bilen build'ler var).
 
 ## 4. Surucu imzali yukleme paketi (kernel modulu)
 
+**DURUM: UYGULANDI (0.6.4 - bkz. CAPABILITIES 1.26).** Asagidaki plan
+birebir uygulandi: windows/sign.ps1 (TestCert/Sign/Verify - signtool /fd
+sha256 /tr TSA /ds), windows/make-cab.ps1 (Dev Center attestation cab
+paketleme), windows/install-driver.ps1 (certutil/pnputil/sc akisi + test
+ve attestation modlari). HVCI/acik Sistem butunlugu hedeflerde attestation
+imzasi zorunlu - test-signing yeterli olmadigini README (windows/README.md
+bolum 6) ve KERNEL.md bolum 5 notu tasiyor. Script dogrulamasi sandbox'ta
+PowerShell/WDK yok (kullanici Windows makinesinde; akis README bolum 6'da).
+
 **Gercek akis:** EV/ova kod imzalama sertifikasi + (Windows 10/11 1607+)
 Microsoft Hardware Dev Center "attestation signing" (HLK testi gerektirmeyen
 hizli akis) -> .cat + imzali .sys; yukleme: `sc create` / `pnputil`. DumperPro

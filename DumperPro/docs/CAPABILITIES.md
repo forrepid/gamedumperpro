@@ -543,6 +543,35 @@ iyilestirmesi + garanti cozum YOK gereksinimi korundu):
   unknown: TryInit FALSE + EncPoolDetected + cikis 0 + "SIFRELI" etiketi).
   Regresyonlar: tam motor derlemesi temiz, cdo harness PASS (0 hata).
 
+### 1.26 Surucu imzali yukleme paketi (sign/cab/install kitleri - YENI - TAMAMLANDI)
+
+RESEARCH.md bolum 4'un uygulanmasi (roadmap 2.3): KERNEL.md sozlesmesini
+uygulayan surucu icin Windows tarafinda uclu imzalama/yukleme kit seti
+(`windows/`):
+- `sign.ps1`: TestCert (self-signed kod-imza sertifikasi: New-SelfSignedCertificate
+  CodeSigningCert/SHA256/2048, thumbprint + izleme adimlari), Sign (signtool
+  /fd SHA256 /td SHA256 /tr TSA /ds; CertThumbprint ya da PfxFile ile
+  .sys/.cat/.dll; signtool'u WDK/SDK bin agacindan otomatik bulur), Verify
+  (signtool verify /pa /all).
+- `make-cab.ps1`: Hardware Dev Center "attestation signing" (WHQL/HLK
+  gerektirmeyen hizli akis) gonderim paketi: .inf/.sys zorunlu icerik
+  kontrolu + .cab uretimi (cabarc/MakeCab otomatik tespit; MakeCab yolu DDF
+  tanimi ile), Dev Center adim talimati.
+- `install-driver.ps1`: test-signing akisi (certutil -addstore Root+
+  TrustedPeople + bcdedit testsigning durumu/uyarisi) veya attestation akisi;
+  pnputil /add-driver /install + sc create (kernel, demand start) + sc start/
+  query + -Uninstall kacisi (sc stop/delete + pnputil /delete-driver talimati);
+  yonetici yetkisi dogrulamasi.
+- Belgeleme: windows/README.md "6. Surucu imzalama ve yukleme" bolumu +
+  dosya tablosu; docs/KERNEL.md bolum 5'e kit referansi ve "HVCI/Secure Boot/
+  Smart App Control hedeflerde test-signing YETERLI DEGILDIR - attestation
+  zorunlu" notu (RESEARCH planindaki README notu birebir).
+- Dogrulama: sandbox'ta PowerShell/WDK bulunmadigindan script'ler burada
+  calistirilamaz (kullanici Windows makinesinde dogrulayacak); elle denetim
+  yapildi (PS 5.1 uyumu: ${env:ProgramFiles(x86)} erisimi, $args yerine
+  adlandirilmis splatting degiskeni, sc.exe net tedavulleri) ve Windows
+  makinesinde uygulanacak deneme akisi README bolum 6'da belgeli.
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -602,8 +631,11 @@ iyilestirmesi + garanti cozum YOK gereksinimi korundu):
       kurtarma - "None" anchor'dan tam anahtar + printable-oracle dogrulama;
       kurtarilamaz RSA/rolling-tarzi sifrelemeler icin "sifreli havuz" tespit
       sinyali + isim cikisi 0; sentez fixture 19/19 PASS)
-- [ ] Surucu imzali yukleme paketi (kernel modulu icin sertifikali akis)
-      (plan: RESEARCH.md bolum 4)
+- [x] Surucu imzali yukleme paketi (kernel modulu icin sertifikali akis)
+      (plan: RESEARCH.md bolum 4) - **TAMAMLANDI** (bkz. 1.26: sign.ps1 +
+      make-cab.ps1 (Dev Center attestation) + install-driver.ps1; HVCI/
+      Secure Boot hedeflerde test-signing yetersizligi README+KERNEL notu;
+      script dogrulamasi kullanici Windows makinesinde)
 - [x] Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi; asset acma
       kapsam disi kalir) - **TAMAMLANDI** (bkz. 1.24: PakLister modulu -
       .pak footer/index taramasi + v10/v11 primary + directory index +
