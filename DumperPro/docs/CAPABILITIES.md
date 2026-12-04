@@ -418,6 +418,49 @@ ayni isi SAF C++ ile yapiyor (RESEARCH.md 3 asamali planin uygulanmasi):
   property/event tablolari yok; metod govdele ret-stub (adresler [Address]
   attribute'unda). Windows'ta dnSpy/ILSpy acilisi kullanici dogrulamasidir.
 
+### 1.23 ELF canli destek: GDB RSP gdbstub okuma katmani (YENI - TAMAMLANDI)
+
+Android emulatore / QEMU'ya kok izni gerektirmeden baglanan bellek okuma
+katmani (RESEARCH.md bolum 2'nin onerilen yolu (a) - yol (b) ptrace reverse
+muhendisligi bilincli olarak reddedildi):
+- Yeni modul `src/core/RspReader.*`: GDB Remote Serial Protocol istemcisi,
+  IMemoryReader arayuzunun tam uygulanmasi (Read/Write/Modules/
+  MainModuleBase/TargetName/IsLiveProcess/IsOK/LastError/MaxAddress).
+- Paket katmani: $payload#csum cerceveleme + +/- ack, QStartNoAckMode
+  pazarligi, RLE sikistirma cozumu (*<c>, c<=126) ve "} "+XOR-0x20 escape
+  cozumu (GDB "Binary Data" - $ # * } karakterleri; yanlis "{"+literal
+  varsayimi ilk turda duzeltildi - fixture '#'-iceren modul adiyla kanitladi).
+- Bellek: `m addr,len` okuma (PacketSize'a gore 2048 bayt'lik parcalar,
+  kismi veri DONMEZ - eslezik tasan okuma butun olarak hatali), `M addr,
+  len:data` yazma (hex modu --hex-live ile canli yama).
+- Moduller: qXfer:libraries-svr4:read XML'i ofset ilerleterek cok-parcali
+  (m/l) okuma; name="..." + segment address="0x..." parse'i; ana modul
+  qOffsets Text= (gdbserver kurali: ana yuklenebilir listede YOK). Modul
+  boyutu qXfer'da gelmediginden guest bellekteki ELF header + program
+  header'lari okunup PT_LOAD p_memsz sonlarindan hesaplanir (ELF32+ELF64,
+  little-endian; firstLoadPvaddr yuk-bias duzeltmesi) - boylece ModuleImage
+  snapshot hattina girecek boyut bilgisi uretilir.
+- Soket katmani HttpServer.cpp aboneligi (Winsock2 | POSIX), 5 sn timeout,
+  mutex'li Exchange (serve hattinda guvenlik), dtor'da nazik `D` detach.
+- CLI: `--rsp <host:port>` (or. `DumperPro --rsp 127.0.0.1:5555`; emulator
+  `-qemu -gdb tcp::5554` sonrasi gdb portu 5555). `--hex --rsp` ile canli
+  hex/typed/AOB/yama akisi ELF hedeflerde bugunden calisir; UE SDK hatti
+  PE-based ModuleImage beklediginden ELF modulde statik-analiz hattina
+  yonlenir (bilincli sinir, dokumante).
+- Dogrulama: sentez RSP sunucusu `tests/rsp_fixture.py` (stdlib-only;
+  sandbox'ta gdbserver/qemu yok - gercek gdbstub protokolunu taklit eder:
+  RLE'li hex yanitlari, parcali m/l qXfer akisi, escape'li modul adi,
+  QStartNoAckMode, E14 eslezik, tam-haritali ELF64 modul bolgeleri) +
+  `tests/rsp_harness.cpp` (IMemoryReader sozlesmesi e2e):
+  **32/32 PASS**. CLI e2e: `--hex --rsp` ile u32/u64/float/str okumalari
+  birebir; baglanti/format/eslezik hata yollari ipucu mesajlariyla kanitli.
+  Regresyon: tam motor derlemesi temiz.
+- Sinirlar: hedef durdurulmusken okuma en guvenilirdir (calisirken okuma
+  stub'a gore E/timeout - sessiz yanlis veri yok); UE SDK uretimi ELF modulde
+  bu turde kapsam disi (ELF UE hatti statik dosya moduyla);
+  qXfer:libraries-svr4 desteklemeyen stub'lar yalnizca ana modulu gorur
+  (qOffsets fallback).
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -459,9 +502,10 @@ ayni isi SAF C++ ile yapiyor (RESEARCH.md 3 asamali planin uygulanmasi):
       (REFERENCES 12.4) - **TAMAMLANDI** (bkz. 1.20: CdoScraper modulu,
       defaults.txt/json sidecar + SDK header yorumlari, sentez fixture 53/53
       PASS, main.cpp e2e)
-- [ ] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
-      - arastirma/plani doc/RESEARCH.md bolum 2'de (onerilen yol: emulator
-      gdbstub RSP istemcisi -> IMemoryReader arayuzune RspReader modulu)
+- [x] ELF canli destek: Android emulatore GDB/ptrace benzeri okuma katmani
+      - **TAMAMLANDI** (bkz. 1.23: RspReader GDB RSP istemcisi --rsp;
+      arastirma/plani RESEARCH.md bolum 2, sentez fixture 32/32 PASS,
+      --hex --rsp canli akisi e2e dogrulandi)
 - [x] Blueprint yuzey taramasi (UBlueprintGeneratedClass fonksiyon bayraklari)
       (REFERENCES 12.5) - **TAMAMLANDI** (bkz. 1.21: shallow pass flag + isim
       duzeyi; bytecode/graf hala uzun vade arastirmasi)

@@ -37,6 +37,13 @@ hataya acik; v1 kapsam: sinif/alan/metod imzalari + enum sabit degerleri
 
 ## 2. ELF canli destek (Android emulator okuma katmani)
 
+**DURUM: UYGULANDI (0.6.1 - bkz. CAPABILITIES 1.23).** Asagidaki onerilen yol
+birebir uygulandi: `src/core/RspReader.*` GDB RSP istemcisi, `--rsp host:port`
+CLI bayragi, `--hex --rsp` canli hex hatti. Dogrulama: sentez RSP sunucusu
+tests/rsp_fixture.py + rsp_harness.cpp 32/32 PASS. Sinirlar: UE SDK uretimi
+ELF modulde kapsam disi (PE-based ModuleImage; ELF statik hatta girer),
+calisirken okuma stub'a gore E/timeout donebilir (sessiz yanlis veri yok).
+
 **Iki gecerli yol:**
 - (a) QEMU/Android emulator gdbstub (RSP protokolu): emulator `-qemu -gdb tcp::5554`
   veya `adb jdwp` degil, emulatorun `gdbserver` portuna RSP istemci baglantisi;

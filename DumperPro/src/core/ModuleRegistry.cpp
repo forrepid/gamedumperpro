@@ -38,6 +38,7 @@ void ModuleRegistry::RegisterBuiltins() {
     Register({"file",    "0.3.0", "APK/ZIP/ELF/DEX/Mach-O/OAT-VDEX static analysis pipeline"});
     Register({"dump",    "0.3.0", "SDK header/struct generation (SDKGenerator + Dumps)"});
     Register({"hex",     "0.3.0", "hex/code/binary/typed view, AOB+typed search, patch/undo/save (--hex)"});
+    Register({"live-rsp", "0.6.1", "GDB RSP client reader: Android emulator/QEMU gdbstub memory access (--rsp, ELF live)"});
     Register({"types",   "0.5.1", "central data-type registry: decode/encode i8..u64/f32/f64/bool/bit/str/str16/ptr/vec2-4 (LE)"});
     Register({"net",     "0.3.0", "--serve HTTP upload + analysis server"});
     Register({"config",  "0.3.0", "games.ini profiles + built-in offset profiles"});

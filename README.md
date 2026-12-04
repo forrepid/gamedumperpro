@@ -133,6 +133,10 @@ DumperPro --file base.vdex
 DumperPro --process Game.exe
 DumperPro --process Game.exe --kernel          # kernel destekli erişim (docs/KERNEL.md)
 
+# ELF canlı mod — Android emülatör / QEMU gdbstub (0.6.1+, kök izni gerekmez)
+DumperPro --rsp 127.0.0.1:5555                 # emulator -qemu -gdb tcp::5554 sonrası
+DumperPro --hex --rsp 127.0.0.1:5555 --hex-view 0x800:8 --hex-type 0x800:4:float
+
 # Cihaz modu — LeechCore (bellek dump / donanım)
 DumperPro --device "file://dump.bin"
 DumperPro --device "fpga"

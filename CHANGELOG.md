@@ -2,6 +2,50 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.6.1] — 2026-12-04
+
+### Eklendi — ELF canlı destek: GDB RSP gdbstub okuma katmanı (`--rsp`)
+
+**Neden:** Yol haritası 2.2'nin kodlanabilir son maddesi. Android emülatöre
+(`emulator -qemu -gdb tcp::5554`) veya QEMU'ya (`-gdb tcp::1234`) kök izni
+gerektirmeden bağlanıp guest belleği okuyan/yazan katman — RESEARCH.md §2'nin
+önerilen yolu (a); ptrace tersine mühendislik yolu (b) bilinçli olarak reddedildi.
+
+- Yeni modül `src/core/RspReader.*`: GDB Remote Serial Protocol istemcisi;
+  `IMemoryReader` arayüzünün tam uygulaması (Read/Write/Modules/
+  MainModuleBase/TargetName/IsLiveProcess/IsOK/LastError)
+- Paket katmanı: `$payload#csum` çerçeveleme + `+/-` ack, `QStartNoAckMode`
+  pazarlığı, RLE çözümü (`*<c>`, ≤126) ve `}` + XOR-0x20 escape çözümü
+  (GDB "Binary Data"; `# $ * }` karakterleri — ilk turdaki yanlış `{`+literal
+  varsayımı fixture'ın `#`-içeren modül adıyla yakalandı ve düzeltildi)
+- Bellek: `m addr,len` okuma (PacketSize'a göre ≤2048 bayt parçalar; kısmi
+  veri DONMEZ — eşleziğe taşan okuma bütünüyle hatalı), `M addr,len:data`
+  yazma (`--hex-live` canlı yama hattına bağlı)
+- Modüller: `qXfer:libraries-svr4:read` XML'i çok-parçalı (m/l) okuma +
+  name/segment parse; ana modül `qOffsets` (gdbserver kuralı: ana yüklenebilir
+  listede yok). Modül boyutu: guest bellekteki ELF header + program header'ları
+  okuyup PT_LOAD `p_memsz` sonlarından hesap (ELF32+ELF64 LE, yük-bias
+  düzeltmesi) → ModuleImage snapshot hattına boyut bilgisi
+- Soket: Winsock2 | POSIX (HttpServer aboneliği), 5 sn timeout, mutex'li
+  Exchange, dtor'da nazik `D` detach
+- CLI: `--rsp <host:port>` (tek hedef kuralı + `--list-processes` dışlaması);
+  `--hex --rsp` canlı hex/typed/AOB/yama akışı ELF hedeflerde çalışır; UE SDK
+  hattı PE beklediğinden ELF modülde statik-analiz hattına yönlenir (dokümanlı
+  sınır)
+- ModuleRegistry'e `live-rsp 0.6.1` kaydı
+
+**Doğrulama:** sentez RSP sunucusu `tests/rsp_fixture.py` (stdlib-only; gerçek
+gdbstub davranışı: RLE'li hex yanıtlar, parçalı m/l qXfer akışı, escape'li
+modül adı, QStartNoAckMode, E14 eşlezik, tam-haritalı ELF64 modül bölgeleri) +
+`tests/rsp_harness.cpp` (IMemoryReader sözleşmesi e2e): **32/32 PASS**.
+CLI e2e: `--hex --rsp` u32/u64/float/str okumaları birebir; bağlantı/format/
+eşlezik hata yolları ipucu mesajlarıyla kanıtlı; tam motor derlemesi temiz.
+
+**Bilinçli sınırlar:** hedef durdurulmuşken okuma en güvenilir (çalışırken
+okuma stub'a göre E/timeout — sessiz yanlış veri yok); UE SDK üretimi ELF
+modülde bu turda kapsam dışı; `qXfer:libraries-svr4` desteklemeyen stub'larda
+yalnızca ana modül görünür (qOffsets fallback).
+
 ## [0.6.0] — 2026-12-03
 
 ### Eklendi — Dummy DLL üretimi: gerçek ECMA-335 assembly yazıcısı (Il2CppDumper paritesi, saf C++)

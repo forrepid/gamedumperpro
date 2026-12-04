@@ -16,6 +16,7 @@
 #include "utils/Progress.h"
 #include "core/MemoryReader.h"
 #include "core/LeechReader.h"
+#include "core/RspReader.h"
 #include "core/Pattern.h"
 #include "ue/UEVersion.h"
 #include "ue/Offsets.h"
@@ -50,6 +51,7 @@ struct Options {
     u32 pid = 0;
     fs::path file;           // file mode
     std::string device;      // LeechCore device string (--device, docs/LEECH.md)
+    std::string rsp;         // GDB RSP hedefi host:port (--rsp, docs/RESEARCH.md 2 - ELF canli)
     fs::path metadata;       // IL2CPP global-metadata.dat (binary eslestirme cifti)
     std::string moduleName;  // optional non-main module
     fs::path outDir;         // output dir
@@ -99,6 +101,7 @@ static void PrintUsage() {
         "  DumperPro.exe --file libUE4.so              static analysis: ELF + UE strings\n"
         "  DumperPro.exe --file base.vdex | base.odex  ART container (vdex/oat/cdex)\n"
         "  DumperPro.exe --device \"file://dump.bin\"    LeechCore device / dump file (docs/LEECH.md)\n"
+        "  DumperPro.exe --rsp 127.0.0.1:5555          GDB gdbstub okuma katmani (Android emulatore ELF canli)\n"
         "  DumperPro.exe --serve                       local web upload mode (default port 8420)\n"
         "  DumperPro.exe --bindiff old.exe new.exe     binary diff: function GUIDs + similarity\n"
         "\n"
@@ -137,6 +140,8 @@ static void PrintUsage() {
         "  --out <dir>           output directory (default ./DumperPro_Out/<game>_<timestamp>)\n"
         "  --ini <games.ini>     config file (default ./games.ini)\n"
         "  --device <lc>         LeechCore device (fpga / file://dump.bin / dump://x.dmp - see docs/LEECH.md)\n"
+        "  --rsp <host:port>     GDB RSP gdbstub hedefi (Android emulator/QEMU ELF canli okuma;\n"
+        "                        emulator -qemu -gdb tcp::5554 sonrasi port 5555; RESEARCH.md 2)\n"
         "  --kernel              kernel-assisted memory access (see docs/KERNEL.md)\n"
         "  --serve [port]        online file upload: open http://127.0.0.1:<port> in a browser\n"
         "  --bindiff <A> <B>     binfold diff of two binaries (WARP function GUIDs,\n"
@@ -192,6 +197,7 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
         }
         else if (a == "--file") { std::string v; if (!next(v)) return false; o.file = v; }
         else if (a == "--device") { if (!next(o.device)) return false; }
+        else if (a == "--rsp")    { if (!next(o.rsp)) return false; }
         else if (a == "--metadata") { std::string v; if (!next(v)) return false; o.metadata = v; }
         else if (a == "--bindiff") {
             std::string v1, v2;
@@ -245,15 +251,16 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
     }
 
     int modes = (o.process.empty() ? 0 : 1) + (o.pid ? 1 : 0) + (o.file.empty() ? 0 : 1) +
-                (o.device.empty() ? 0 : 1) + (o.serve ? 1 : 0) + (o.bindiffA.empty() ? 0 : 1);
+                (o.device.empty() ? 0 : 1) + (o.rsp.empty() ? 0 : 1) + (o.serve ? 1 : 0) +
+                (o.bindiffA.empty() ? 0 : 1);
     if (o.listProcesses) {
         // list modu baska hedeflerle kombine edilemez (exit-once komutu, --modules gibi)
-        if (modes > 0) { err = "--list-processes cannot be combined with a target (--process/--pid/--file/--device/--serve/--bindiff)"; return false; }
+        if (modes > 0) { err = "--list-processes cannot be combined with a target (--process/--pid/--file/--device/--rsp/--serve/--bindiff)"; return false; }
         return true;
     }
     if (o.deepScan) { err = "--deep requires --list-processes"; return false; }
-    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --serve or --bindiff"; return false; }
-    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --serve / --bindiff can be used"; return false; }
+    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --rsp, --serve or --bindiff"; return false; }
+    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --rsp / --serve / --bindiff can be used"; return false; }
     if (!o.bindiffA.empty() && o.bindiffB.empty()) { err = "--bindiff needs two files: --bindiff <fileA> <fileB>"; return false; }
     if (!o.bindiffJson.empty() && o.bindiffA.empty()) { err = "--bindiff-json requires --bindiff"; return false; }
     // hex modu bir hedef gerektirir; serve ile kullanilamaz
@@ -830,11 +837,22 @@ static int RunHexMode(const Options& opt) {
     if (!opt.file.empty()) {
         hx = HexTool::OpenFile(opt.file);
     } else {
-        reader = CreateProcessReader(opt.process, opt.pid, opt.kernel);
-        if (!reader || !reader->IsOK()) {
-            FailWithHint("cannot open target: " + (reader ? reader->LastError() : "?"),
-                         "run as Administrator or check the process name");
-            return 2;
+        if (!opt.rsp.empty()) {
+            // GDB RSP gdbstub hedefi (ELF canli - Android emulatore/QEMU)
+            reader = TryCreateRspReader(opt.rsp);
+            if (!reader || !reader->IsOK()) {
+                FailWithHint("cannot open RSP target: " + opt.rsp,
+                             "start the gdbstub first: emulator -qemu -gdb tcp::5554 (port 5555), "
+                             "qemu-system-* -gdb tcp::1234, or gdbserver :1234 ./libtest.so");
+                return 2;
+            }
+        } else {
+            reader = CreateProcessReader(opt.process, opt.pid, opt.kernel);
+            if (!reader || !reader->IsOK()) {
+                FailWithHint("cannot open target: " + (reader ? reader->LastError() : "?"),
+                             "run as Administrator or check the process name");
+                return 2;
+            }
         }
         std::vector<ModuleInfo> mods = reader->Modules();
         if (mods.empty()) { FailWithHint("no modules in target", ""); return 3; }
@@ -1095,6 +1113,13 @@ int main(int argc, char** argv) {
         if (reader && reader->IsOK()) {
             Log::Info("Device mode: %s (LeechCore)", reader->TargetName().c_str());
         }
+    } else if (!opt.rsp.empty()) {
+        // GDB RSP gdbstub modu (ELF canli - Android emulatore/QEMU, docs/RESEARCH.md 2).
+        reader = TryCreateRspReader(opt.rsp);
+        gameName = reader ? reader->TargetName() : ("rsp_" + str::SanitizeIdent(opt.rsp));
+        if (reader && reader->IsOK()) {
+            Log::Info("RSP mode: %s (ELF canli gdbstub)", reader->TargetName().c_str());
+        }
     } else {
         reader = CreateProcessReader(opt.process, opt.pid, opt.kernel);
         gameName = reader ? reader->TargetName() : opt.process;
@@ -1111,6 +1136,13 @@ int main(int argc, char** argv) {
                          "leechcore.dll must sit next to DumperPro.exe or in PATH (the MemProcFS "
                          "release ships it); device strings: fpga / file://dump.bin (+,write=1) / dump://x.dmp - "
                          "see docs/LEECH.md");
+            return 2;
+        }
+        if (!opt.rsp.empty() && !reader) {
+            // the concrete reason was already logged by TryCreateRspReader()
+            FailWithHint("cannot open RSP target: " + opt.rsp,
+                         "start the gdbstub first: emulator -qemu -gdb tcp::5554 (port 5555), "
+                         "qemu-system-* -gdb tcp::1234, or gdbserver :1234 ./libtest.so");
             return 2;
         }
         std::string le = reader ? reader->LastError() : "unknown error";
