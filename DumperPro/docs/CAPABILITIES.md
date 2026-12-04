@@ -513,6 +513,36 @@ icerik listesi - asset acma/cozme acikca kapsam disi:
   Regresyonlar: tam motor derlemesi temiz (yalniz 2 onceden-var uyari),
   rsp harness 32/32 PASS, AXML e2e 4 APK rc=0.
 
+### 1.25 Kapali (sifreli) FName havuzlari: XOR-32 kurtarma + tespit (YENI - TAMAMLANDI)
+
+RESEARCH.md bolum 3'un uygulanmasi (roadmap 2.3; arastirma + tespit
+iyilestirmesi + garanti cozum YOK gereksinimi korundu):
+- Model (RESEARCH'teki "Len alani degil veri baytlari" sifreleme): giris
+  HEADER'lari (bIsWide+Len) korunur, havuz verisi (girdi verisi + align
+  pad'leri) dword-hizali 32-bit XOR anahtariyla sifrelenir; anahtar bayt
+  pos = blok-ici global ofset % 4.
+- Kurtarma: UE FName havuzunun ilk girdisi her zaman ANSI "None" (4 bayt)
+  oldugundan, veri ofsetleri 2..5'teki 4 bilinen bayt 4 anahtar bayt posuna
+  (2,3,0,1) dagilir ve anahtar TEK girdiden tam kurtarilir; printable-oracle
+  + giris yuruyusu dogrulamasi (count >= 8, bad = 0, ilk isim "None") adayi
+  filtreler (align 2 ve 4 denemeleri). Kurtarilan anahtarla havuz tam
+  okunur; ModeInfo'ya "[xor32-recovered key=0x...]" etiketi.
+- Kurtarilamaz sifreleme (RSA/rolling-anahtar tarzi): "sifreli havuz" tespit
+  sinyali: blok0 pointer makul + ilk giris header'i makul (ANSI, len makul)
+  + ham veri printable-orani < %50 (rastgele veri ~%37-40, gercek havuz
+  ~%85+). Tespit durumunda: "SIFRELI HAVUZ" etiketi + isim cikisi 0 +
+  FailWithHint'te ozel ipucu (sessiz bozuk isim uretme YOK).
+- WalkEntriesLocal/ProbeFirstBlock'a xorKey parametresi (0 = identity -
+  mevcut yollarda davranis degismedi); NameArray'e EncPoolDetected/
+  EncPoolRecovered/EncPoolKey/EncPoolInfo arayuzleri.
+- Dogrulama: sentez uretici `tests/fn_fixture.py` (minimal PE + FNamePool;
+  3 varyant: plain / xor32 / unknown - unknown: header'lar makul, veri
+  rastgele) + `tests/fn_harness.cpp` (gercek FileReader -> NameArray hatti):
+  **19/19 PASS** (plain: isimler birebir + enc bayraklari temiz; xor32:
+  anahtar dogru kurtarilir + cozulmus isimler birebir + ModeInfo etiketi;
+  unknown: TryInit FALSE + EncPoolDetected + cikis 0 + "SIFRELI" etiketi).
+  Regresyonlar: tam motor derlemesi temiz, cdo harness PASS (0 hata).
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -567,8 +597,11 @@ icerik listesi - asset acma/cozme acikca kapsam disi:
       modelini paylasir, probe + games.ini override ile dogrulanir)
 
 ### 2.3 Uzun vade
-- [ ] Kapali FName havuzlari icin sifir cozme/anahtardan cozme arastirmasi
-      (plan: RESEARCH.md bolum 3)
+- [x] Kapali FName havuzlari icin sifir cozme/anahtardan cozme arastirmasi
+      (plan: RESEARCH.md bolum 3) - **TAMAMLANDI** (bkz. 1.25: XOR-32
+      kurtarma - "None" anchor'dan tam anahtar + printable-oracle dogrulama;
+      kurtarilamaz RSA/rolling-tarzi sifrelemeler icin "sifreli havuz" tespit
+      sinyali + isim cikisi 0; sentez fixture 19/19 PASS)
 - [ ] Surucu imzali yukleme paketi (kernel modulu icin sertifikali akis)
       (plan: RESEARCH.md bolum 4)
 - [x] Paket (.pak/utoc/ucas) icerik listeleme (FModel hizasi; asset acma

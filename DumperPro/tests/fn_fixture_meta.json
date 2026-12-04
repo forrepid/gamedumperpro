@@ -1,0 +1,9 @@
+{
+  "xorKey": "0x1A2B3C4D",
+  "variants": [
+    "plain",
+    "xor32",
+    "unknown"
+  ],
+  "names": 20
+}

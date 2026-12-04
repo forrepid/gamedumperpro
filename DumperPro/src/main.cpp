@@ -1349,6 +1349,14 @@ int main(int argc, char** argv) {
         Log::Ok("GNames @ 0x%llX (via %s)", (unsigned long long)va, via.c_str());
         std::string perr;
         if (!names.TryInit(*reader, ctx.off, ver, &perr)) {
+            if (names.EncPoolDetected()) {
+                // kapali (sifreli) havuz: XOR-32 kurtarma basarisiz - cikis 0
+                FailWithHint("GNames parse failed: " + perr,
+                    "the game ships an ENCRYPTED FName pool; XOR-32 key recovery failed -\n"
+                    "no name output was written (no silent corrupt names).\n"
+                    "rolling/RSA-style key schemes cannot be recovered offline");
+                return 4;
+            }
             FailWithHint("GNames parse failed: " + perr,
                 "if the game uses a custom name pool, add pool offsets to games.ini");
             return 4;

@@ -62,6 +62,19 @@ ile sentez ELF (testlib.so tarzi) uzerinden okuma e2e; Linux host'ta yapilabilir
 
 ## 3. Kapali FName havuzlari (sifir cozme/anahtar arastirmasi)
 
+**DURUM: UYGULANDI (0.6.3 - bkz. CAPABILITIES 1.25).** Asagidaki planin
+(1) maddesi birebir uygulandi: XOR-32 "veri baytlari" sifreleme modelinde
+"None" anchor'dan (veri ofsetleri 2..5 -> anahtar bayt pos 2,3,0,1) tam
+anahtar kurtarma + printable-oracle/giris-yuruyusu dogrulama
+(src/ue/NameArray.cpp TryRecoverXor32). (3) maddesi: kurtarilamaz
+RSA/rolling-tarzi sifrelemelerde "sifreli havuz" tespit sinyali (blok0
+makul + header makul + printable-oran < %50) + isim cikisi 0 (sessiz bozuk
+isim YOK). (2) maddesi (il2cpp literal havuzu capraz-anahtar) kapsamda
+degerlendirilmedi - XOR-32 tek-anhtar modeli dogrudan kurtarma yeterli
+kanit sagladi; kalan sinirlar: cok-blok/anahtar-rotasyonu varyantlari ve
+RSA-tarzi sifrelemeler kurtarilamaz (tespit + etiket). Dogrulama:
+tests/fn_fixture.py + tests/fn_harness.cpp 19/19 PASS.
+
 **Sinyal:** printable-ratio testi zaten var (NameArray). Ek sinyaller: havuz
 blocs'larinda u16 UTF-16 agirlikli veri ama ASCII disi dagilim; XOR anahtarli
 girdilerde ayni blok icinde tekrar eden bayt-maskeleri.
