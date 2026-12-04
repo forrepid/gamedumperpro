@@ -1,0 +1,7 @@
+func1_va=0x1010
+func2_va=0x1040
+plt_exit_va=0x2010
+init_va=0x1040
+str_va=0x5000
+api_exit=exit
+str_text=/tmp/x.dat

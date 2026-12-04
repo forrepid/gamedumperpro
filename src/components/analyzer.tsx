@@ -8,16 +8,19 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ArrowRight,
   Binary,
   Boxes,
   Braces,
   Bug,
+  Calculator,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   Copy,
+  Database,
   Download,
   FileArchive,
   FileCode2,
@@ -30,8 +33,11 @@ import {
   Layers,
   Loader2,
   MemoryStick,
+  Network,
   Package,
+  Play,
   RefreshCw,
+  Rocket,
   Save,
   ScanSearch,
   ShieldAlert,
@@ -39,7 +45,9 @@ import {
   Terminal,
   Trash2,
   TriangleAlert,
+  Type,
   Wand2,
+  XCircle,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +65,7 @@ import { useToast } from "@/hooks/use-toast";
 import { tokenizeCodeLine, type HighlightState } from "@/lib/highlight";
 import { DATA_TYPE_GROUPS, resolveDataType, type DataType } from "@/lib/analysis/hex";
 import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo } from "@/lib/analysis/types";
+import type { CallGraphData, CallGraphNode, FlowStep } from "@/lib/analysis/callgraph";
 import CodegenTab from "@/components/codegen-tab";
 import SaveEditorTab from "@/components/save-editor-tab";
 import PatternVisualScanner from "@/components/pattern-visual";
@@ -300,6 +309,7 @@ interface AnalysisResultShape {
     note?: string;
   };
   extractors?: ExtractorsInfo; // coklu cikarici (multi-dumper) ciktilari + ortak veriler
+  callGraph?: CallGraphData; // cagri grafigi + akis izi (eski analizlerde yok)
   gamesIniSuggestion?: string;
   notes: string[];
   errors: string[];
@@ -1401,6 +1411,12 @@ function ResultPanel({
                 Fonksiyonlar ({r.functions.total})
               </TabsTrigger>
             )}
+            {(isPe || isElf) && (
+              <TabsTrigger value="graf" className={TRIGGER_CLS}>
+                <Network className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+                Cagri Grafigi{r.callGraph ? ` (${r.callGraph.nodes.length})` : ""}
+              </TabsTrigger>
+            )}
             {r.structs && r.structs.total > 0 && (
               <TabsTrigger value="structlar" className={TRIGGER_CLS}>
                 <Table2 className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
@@ -2153,6 +2169,13 @@ function ResultPanel({
             </TabsContent>
           )}
 
+          {/* ---------- CAGRI GRAFIGI ---------- */}
+          {(isPe || isElf) && (
+            <TabsContent value="graf" className="mt-4 space-y-4">
+              <CallGraphTab cg={r.callGraph} />
+            </TabsContent>
+          )}
+
           {/* ---------- STRUCTLAR ---------- */}
           {r.structs && r.structs.total > 0 && (
             <TabsContent value="structlar" className="mt-4 space-y-3">
@@ -2618,6 +2641,412 @@ function Th({ children }: { children?: React.ReactNode }) {
 function Td({ children, mono, className }: { children?: React.ReactNode; mono?: boolean; className?: string }) {
   return (
     <td className={`px-3 py-1.5 ${mono ? "font-mono text-[11px]" : ""} ${className ?? ""}`}>{children}</td>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// cagri grafigi (call graph) + akis izi sekmesi
+// ----------------------------------------------------------------------------
+
+// katmanli SVG yerlesim sabitleri (harici graf kutuphanesi yok; kendi hesabimiz)
+const CG_NODE_W = 168;
+const CG_NODE_H = 44;
+const CG_GAP_X = 64;
+const CG_GAP_Y = 26;
+const CG_MAX_LAYERS = 8;
+const CG_RENDER_NODE_CAP = 60;
+const CG_RENDER_EDGE_CAP = 160;
+
+type CgEdgeKind = "call" | "tail" | "api";
+
+interface CgPlacedNode {
+  node: CallGraphNode;
+  layer: number;
+  row: number;
+  x: number;
+  y: number;
+}
+
+interface CgLayout {
+  placed: CgPlacedNode[];
+  edges: { from: CgPlacedNode; to: CgPlacedNode; kind: CgEdgeKind }[];
+  width: number;
+  height: number;
+  hiddenNodes: number;
+  hiddenEdges: number;
+}
+
+/** Dugum tipine gore SVG dolgu/cizgi rengi (mavi/indigo yasak; zinc/amber/rose/slate). */
+function cgNodeStyle(kind: CallGraphNode["kind"]): { fill: string; stroke: string; text: string } {
+  switch (kind) {
+    case "entry":
+      return { fill: "rgba(245,158,11,0.14)", stroke: "#f59e0b", text: "#fcd34d" };
+    case "export":
+      return { fill: "rgba(16,185,129,0.12)", stroke: "#10b981", text: "#6ee7b7" };
+    case "plt":
+      return { fill: "rgba(148,163,184,0.10)", stroke: "#94a3b8", text: "#cbd5e1" };
+    case "api":
+      return { fill: "rgba(24,24,27,0.85)", stroke: "#52525b", text: "#a1a1aa" };
+    case "unknown":
+      return { fill: "rgba(24,24,27,0.5)", stroke: "#3f3f46", text: "#8b8b94" };
+    default:
+      return { fill: "rgba(63,63,70,0.45)", stroke: "#52525b", text: "#e4e4e7" };
+  }
+}
+
+function cgEdgeStyle(kind: CgEdgeKind): { stroke: string; dash?: string; marker: string; width: number } {
+  if (kind === "api") return { stroke: "#f43f5e", dash: "4 3", marker: "cg-arrow-api", width: 1 };
+  if (kind === "tail") return { stroke: "#d97706", marker: "cg-arrow-tail", width: 1.1 };
+  return { stroke: "#52525b", marker: "cg-arrow-call", width: 1 };
+}
+
+function cgArrowMarker(id: string, color: string) {
+  return (
+    <marker id={id} viewBox="0 0 8 8" refX={7} refY={4} markerWidth={7} markerHeight={7} orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill={color} />
+    </marker>
+  );
+}
+
+function cgPhaseLabel(p: FlowStep["phase"]): string {
+  if (p === "baslangic-oncesi") return "Baslangic Oncesi";
+  if (p === "baslangic") return "Baslangic";
+  if (p === "calisma") return "Calisma";
+  return "Kapanis";
+}
+
+function cgPhaseCls(p: FlowStep["phase"]): string {
+  if (p === "baslangic-oncesi") return "bg-amber-600/15 text-amber-300 ring-1 ring-amber-600/40";
+  if (p === "baslangic") return "bg-emerald-600/15 text-emerald-300 ring-1 ring-emerald-600/40";
+  if (p === "calisma") return "bg-zinc-700/40 text-zinc-300 ring-1 ring-zinc-600";
+  return "bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/40";
+}
+
+function cgFlowIcon(kind: FlowStep["kind"], cls: string) {
+  switch (kind) {
+    case "entry":
+      return <Play className={`${cls} text-emerald-400`} />;
+    case "init":
+      return <Rocket className={`${cls} text-amber-400`} />;
+    case "call":
+      return <ArrowRight className={`${cls} text-zinc-500`} />;
+    case "api":
+      return <Database className={`${cls} text-zinc-400`} />;
+    case "string":
+      return <Type className={`${cls} text-zinc-400`} />;
+    case "compute":
+      return <Calculator className={`${cls} text-amber-400`} />;
+    default:
+      return <XCircle className={`${cls} text-rose-400`} />;
+  }
+}
+
+/** "graf" sekmesi: callGraph yoksa zarif bos-durum, varsa SVG graf + akis izi. */
+function CallGraphTab({ cg }: { cg: CallGraphData | undefined }) {
+  if (!cg) {
+    return (
+      <Card className="border-dashed border-zinc-800 bg-zinc-950/40">
+        <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
+          <Network className="h-8 w-8 text-zinc-600" />
+          <p className="text-sm font-medium text-zinc-300">Graf verisi yok</p>
+          <p className="max-w-md text-xs leading-relaxed text-zinc-500">
+            Cagri grafigi modulu eski analiz kayitlarinda bulunmaz. Dosyayi yeniden yukleyin veya
+            yeniden analiz edin; PE (.pdata / E8 hedef taramasi) ve ELF (.dynsym / PLT) hedefleri
+            icin dugum, kenar ve giris -&gt; kapanis akis izi uretilecek.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+  return <CallGraphVisualization cg={cg} />;
+}
+
+/** Katmanli SVG graf + arama/filtre + dugum detay paneli + akis izi listesi. */
+function CallGraphVisualization({ cg }: { cg: CallGraphData }) {
+  const [query, setQuery] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+
+  const layout = useMemo<CgLayout | null>(() => {
+    if (cg.nodes.length === 0) return null;
+    // katman hesabi: iteratif en-uzun-yol gevsetmesi (donguler iterasyon capiyla sinirlanir)
+    const layer = new Array<number>(cg.nodes.length).fill(0);
+    const iterCap = Math.min(cg.nodes.length, 48);
+    for (let it = 0; it < iterCap; it++) {
+      let changed = false;
+      for (const e of cg.edges) {
+        const cand = Math.min(layer[e.from] + 1, CG_MAX_LAYERS);
+        if (cand > layer[e.to]) {
+          layer[e.to] = cand;
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    // katman sirasiyla dugumleri yerlestir (katman, sonra rva); render cap'i uygula
+    const order = cg.nodes
+      .map((node, idx) => ({ node, layer: layer[idx], idx }))
+      .sort((a, b) => a.layer - b.layer || a.node.rva - b.node.rva);
+    const capped = order.slice(0, CG_RENDER_NODE_CAP);
+    const placedBy = new Map<number, CgPlacedNode>();
+    const rows = new Map<number, number>();
+    let width = 0;
+    for (const p of capped) {
+      const row = rows.get(p.layer) ?? 0;
+      rows.set(p.layer, row + 1);
+      const x = 20 + p.layer * (CG_NODE_W + CG_GAP_X);
+      const y = 20 + row * (CG_NODE_H + CG_GAP_Y);
+      placedBy.set(p.idx, { node: p.node, layer: p.layer, row, x, y });
+      width = Math.max(width, x + CG_NODE_W + 20);
+    }
+    const maxRows = Math.max(1, ...rows.values());
+    const height = 40 + maxRows * (CG_NODE_H + CG_GAP_Y);
+    // kenarlar: iki ucu yerlesmis olanlar; call > tail > api onceligi ile cap 160
+    const prio: Record<CgEdgeKind, number> = { call: 0, tail: 1, api: 2 };
+    const candEdges = cg.edges
+      .map((e) => ({ from: placedBy.get(e.from), to: placedBy.get(e.to), kind: e.kind }))
+      .filter((e): e is { from: CgPlacedNode; to: CgPlacedNode; kind: CgEdgeKind } => !!e.from && !!e.to)
+      .sort((a, b) => prio[a.kind] - prio[b.kind]);
+    const edges = candEdges.slice(0, CG_RENDER_EDGE_CAP);
+    return {
+      placed: capped.map((c) => placedBy.get(c.idx)!),
+      edges,
+      width,
+      height,
+      hiddenNodes: Math.max(0, order.length - capped.length),
+      hiddenEdges: Math.max(0, candEdges.length - edges.length),
+    };
+  }, [cg]);
+
+  const apiCount = useMemo(() => cg.nodes.filter((n) => n.kind === "api").length, [cg]);
+  const selNode: CallGraphNode | null =
+    selectedIdx != null ? cg.nodes[selectedIdx] ?? null : null;
+
+  const q = query.trim().toLowerCase();
+  const matches = (nd: CallGraphNode): boolean =>
+    !q ||
+    nd.name.toLowerCase().includes(q) ||
+    nd.va.includes(q) ||
+    nd.section.toLowerCase().includes(q);
+
+  return (
+    <div className="space-y-4">
+      {/* ust ozet satiri */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline" className="border-zinc-700 text-zinc-300">
+          {cg.nodes.length} dugum
+        </Badge>
+        <Badge variant="outline" className="border-zinc-700 text-zinc-300">
+          {cg.edges.length} kenar
+        </Badge>
+        <Badge variant="outline" className="border-amber-800/60 text-amber-300">
+          {apiCount} api dugumu
+        </Badge>
+        <Badge variant="outline" className="border-zinc-700 text-zinc-400">
+          {cg.arch}
+        </Badge>
+        <Badge variant="outline" className="border-zinc-700 text-zinc-400">
+          {cg.flow.length} akis adimi
+        </Badge>
+        {cg.truncated && (
+          <Badge className="bg-rose-500/15 text-rose-300 ring-1 ring-rose-500/40">
+            graf kesildi - ilk 1500 dugum / 20000 kenar
+          </Badge>
+        )}
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Dugum ara (ad / adres / bolum)..."
+          className="ml-auto h-8 w-full max-w-xs border-zinc-800 bg-zinc-950/60 text-xs sm:w-56"
+          aria-label="Graf dugumu ara"
+        />
+      </div>
+
+      {/* katmanli SVG graf (mobilde yatay kaydirma) */}
+      {layout ? (
+        <div className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950/60 scrollbar-thin">
+          <svg
+            width={layout.width}
+            height={layout.height}
+            style={{ minWidth: layout.width }}
+            className="block"
+            role="img"
+            aria-label="Cagri grafigi (katmanli)"
+          >
+            <defs>
+              {cgArrowMarker("cg-arrow-call", "#52525b")}
+              {cgArrowMarker("cg-arrow-tail", "#d97706")}
+              {cgArrowMarker("cg-arrow-api", "#f43f5e")}
+            </defs>
+            {layout.edges.map((e, i) => {
+              const st = cgEdgeStyle(e.kind);
+              const x1 = e.from.x + CG_NODE_W;
+              const y1 = e.from.y + CG_NODE_H / 2;
+              const x2 = e.to.x;
+              const y2 = e.to.y + CG_NODE_H / 2;
+              const mx = (x1 + x2) / 2;
+              const hot = selNode != null && (e.from.node.idx === selNode.idx || e.to.node.idx === selNode.idx);
+              return (
+                <path
+                  key={`e${i}`}
+                  d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
+                  fill="none"
+                  stroke={st.stroke}
+                  strokeWidth={hot ? st.width + 0.8 : st.width}
+                  strokeDasharray={st.dash}
+                  strokeOpacity={selNode != null && !hot ? 0.25 : 0.8}
+                  markerEnd={`url(#${st.marker})`}
+                />
+              );
+            })}
+            {layout.placed.map((p) => {
+              const nd = p.node;
+              const st = cgNodeStyle(nd.kind);
+              const selected = selNode?.idx === nd.idx;
+              const dim = !matches(nd);
+              const name = nd.name.length > 24 ? `${nd.name.slice(0, 23)}…` : nd.name;
+              return (
+                <g
+                  key={`n${nd.idx}`}
+                  transform={`translate(${p.x}, ${p.y})`}
+                  opacity={dim ? 0.3 : 1}
+                  className="cursor-pointer"
+                  onClick={() => setSelectedIdx(selected ? null : nd.idx)}
+                >
+                  <title>
+                    {`${nd.name}\n${nd.va} (${nd.section})\ncikis: ${nd.callsOut} | gelis: ${nd.xrefsIn} | api: ${nd.apis.length} | dize: ${nd.strings.length}`}
+                  </title>
+                  <rect
+                    width={CG_NODE_W}
+                    height={CG_NODE_H}
+                    rx={8}
+                    fill={st.fill}
+                    stroke={selected ? "#fafafa" : st.stroke}
+                    strokeWidth={selected ? 2 : 1.2}
+                  />
+                  <text x={10} y={18} fontSize={11} fontWeight={500} fill={st.text}>
+                    {name}
+                  </text>
+                  <text x={10} y={33} fontSize={9.5} fill="#8f8f99" fontFamily="ui-monospace, SFMono-Regular, monospace">
+                    {`${nd.va} - ${nd.kind}`}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      ) : (
+        <p className="text-[11px] text-zinc-500">Grafta cizilecek dugum yok.</p>
+      )}
+      {layout && layout.hiddenNodes > 0 && (
+        <p className="text-[10px] text-zinc-500">
+          +{layout.hiddenNodes} dugum cizilmedi (ilk {CG_RENDER_NODE_CAP} dugum gosteriliyor - katman sirasina gore).
+        </p>
+      )}
+      {layout && layout.hiddenEdges > 0 && (
+        <p className="text-[10px] text-zinc-500">+{layout.hiddenEdges} kenar cizilmedi (cap {CG_RENDER_EDGE_CAP}).</p>
+      )}
+      <p className="text-[11px] leading-relaxed text-zinc-500">
+        Katmanlar giris noktasi / kok dugumlerden en uzun yola gore hesaplanir (max 8). Amber = giris,
+        yesil = export, gri = api dugumu, slate = PLT stub. Api kenarlari kesikli cizilir. Dugume
+        tiklayin: API/dize referanslari ve xref sayilari acilir.
+      </p>
+
+      {/* dugum detay paneli */}
+      {selNode && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs text-emerald-300">{selNode.name}</span>
+            <Badge variant="outline" className="border-zinc-700 text-[10px] text-zinc-400">
+              {selNode.kind}
+            </Badge>
+            <span className="font-mono text-[11px] text-zinc-500">
+              {selNode.va} (rva {selNode.rva.toString(16)})
+            </span>
+            <span className="text-[10px] text-zinc-600">
+              {selNode.section} | ~{selNode.size} bayt
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto h-6 px-2 text-[10px] text-zinc-500"
+              onClick={() => setSelectedIdx(null)}
+            >
+              kapat
+            </Button>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <MiniStat label="Gelis cagri (xrefsIn)" value={String(selNode.xrefsIn)} />
+            <MiniStat label="Cikis cagri (callsOut)" value={String(selNode.callsOut)} />
+            <MiniStat label="API referansi" value={String(selNode.apis.length)} />
+            <MiniStat label="Dize referansi" value={String(selNode.strings.length)} />
+          </div>
+          {selNode.apis.length > 0 && (
+            <div className="mt-3">
+              <p className="mb-1 text-[10px] uppercase tracking-wide text-zinc-500">API'ler</p>
+              <div className="max-h-32 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2 scrollbar-thin">
+                {selNode.apis.map((a, i) => (
+                  <div key={i} className="flex items-center gap-2 py-0.5 font-mono text-[11px]">
+                    <span className="text-zinc-300">{a.dll ? `${a.dll}!${a.func}` : a.func}</span>
+                    <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-zinc-500">
+                      {a.via}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {selNode.strings.length > 0 && (
+            <div className="mt-3">
+              <p className="mb-1 text-[10px] uppercase tracking-wide text-zinc-500">Dize referanslari</p>
+              <div className="max-h-32 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-950/70 p-2 scrollbar-thin">
+                {selNode.strings.map((s, i) => (
+                  <div key={i} className="flex items-baseline gap-2 py-0.5 text-[11px]">
+                    <span className="w-16 shrink-0 font-mono text-zinc-600">{s.va}</span>
+                    <span className="min-w-0 break-all text-zinc-300">&quot;{s.text}&quot;</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* akis izi (giris -> kapanis) */}
+      <div className="flex items-center gap-2 pt-1">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+          Akis Izi (giris -&gt; kapanis)
+        </h3>
+        <Badge variant="outline" className="border-zinc-700 text-[10px] text-zinc-400">
+          {cg.flow.length} adim
+        </Badge>
+      </div>
+      <div className="max-h-96 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 scrollbar-thin">
+        {cg.flow.length === 0 && (
+          <p className="text-[11px] text-zinc-500">Akis izi uretilemedi (giris noktasi cozumlenemedi).</p>
+        )}
+        {cg.flow.map((s, i) => (
+          <Fragment key={s.seq}>
+            {(i === 0 || cg.flow[i - 1].phase !== s.phase) && (
+              <div className="mb-1 mt-2 first:mt-0">
+                <Badge className={cgPhaseCls(s.phase)}>{cgPhaseLabel(s.phase)}</Badge>
+              </div>
+            )}
+            <div
+              className="flex items-center gap-2 py-0.5 text-[11px]"
+              style={{ paddingLeft: Math.min(s.depth, 8) * 16 }}
+            >
+              {cgFlowIcon(s.kind, "h-3 w-3 shrink-0")}
+              <span className="w-7 shrink-0 font-mono text-zinc-600">{String(s.seq).padStart(3, "0")}</span>
+              <span className="hidden w-20 shrink-0 font-mono text-zinc-500 sm:inline">{s.va}</span>
+              <span className="min-w-0 max-w-[220px] truncate font-mono text-zinc-200">{s.name}</span>
+              <span className="min-w-0 flex-1 truncate text-zinc-500" title={s.note}>
+                {s.note}
+              </span>
+            </div>
+          </Fragment>
+        ))}
+      </div>
+    </div>
   );
 }
 

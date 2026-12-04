@@ -39,6 +39,8 @@ struct PEDebugEntry {
 struct PEImportDll {
     std::string dllName;
     std::vector<std::string> funcs;   // import edilen fonksiyon adlari (cap'li)
+    std::vector<u32> iatRvas;         // funcs[i] ile paralel: FirstThunk slot RVA'si
+                                      // (IAT tabanli cagri grafigi icin, 0.6.6)
     u32 funcCount = 0;                // gercek thunk sayisi (cap uzerine de sayilir)
     bool delayedViaName = false;      // isim rezolvasyonlu (bound import yok)
 };
@@ -112,6 +114,12 @@ public:
     u32 SizeOfImage() const { return sizeImage_; }
     u32 SizeOfHeaders() const { return sizeHeaders_; }
 
+    // Optional header AddressOfEntryPoint (RVA; 0 = entry yok / driver tipi)
+    u32 EntryPointRva() const { return entryPointRva_; }
+    // Data directory erisimi (cagri grafigi .pdata taramasi icin, 0.6.6)
+    u32 DataDirRva(int i) const  { return (i >= 0 && i < 16) ? dataDirsRva_[i]  : 0; }
+    u32 DataDirSize(int i) const { return (i >= 0 && i < 16) ? dataDirsSize_[i] : 0; }
+
     // raw file offset of an RVA (for isMapped=false). returns 0xFFFFFFFF when unmappable
     u32 RvaToOffset(u32 rva) const;
 
@@ -142,6 +150,7 @@ private:
     bool valid_ = false;
     u64 imgBase_ = 0;
     u32 sizeImage_ = 0, sizeHeaders_ = 0;
+    u32 entryPointRva_ = 0;
     u16 machine_ = 0;
     u32 exportDirRva_ = 0, exportDirSize_ = 0;
     u32 dataDirsRva_[16] = {0};

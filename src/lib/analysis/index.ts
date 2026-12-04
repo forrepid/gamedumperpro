@@ -25,6 +25,7 @@ import { scanSignatureCandidates } from "./sigs";
 import { buildReport, buildGamesIniSuggestion } from "./report";
 import { entropy, extractAsciiStrings, findUeVersionStrings, ciContains } from "./util";
 import { analyzeFunctions, buildIatMap, collectExportEntries } from "./functions";
+import { buildCallGraph } from "./callgraph";
 import { analyzeRtti } from "./rtti";
 import { analyzeResources } from "./resources";
 import { analyzeStructs } from "./structs";
@@ -497,6 +498,14 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
     notes,
     errors,
   };
+
+  // --- cagri grafigi + akis izi (PE/ELF; pe null olabilir -> elf gecer) ---
+  try {
+    const cg = buildCallGraph(buf, pe ?? null, elf ?? null, errors);
+    if (cg) result.callGraph = cg;
+  } catch (e) {
+    errors.push(`Cagri grafigi modulu hatasi: ${e instanceof Error ? e.message : String(e)}`);
+  }
 
   // --- SDK uretimi (Dumper-7 / Il2CppDumper stili) ---
   try {

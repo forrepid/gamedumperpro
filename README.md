@@ -162,6 +162,15 @@ DumperPro --serve 9000
 DumperPro --modules                        # kayıtlı tüm motor modülleri
 DumperPro --bindiff eski.dll yeni.dll      # WARP GUID eşleştirme + benzerlik
 DumperPro --bindiff a.so b.so --bindiff-json > matches.json
+
+# Çağrı grafiği + program akış izi (0.6.6)
+DumperPro --file oyun.exe --graph          # API/bağlı yol/çağıran-çağrılan; adresli (dot/json/csv/txt)
+DumperPro --file lib.so --flow             # açılış→kapanış sıralı, fonksiyon/dizin/string/çağrı/hesaplama açıklamalı
+DumperPro --file lib.so --graph --graph-max 4000
+
+# Linux canlı proses (0.6.6; /proc/<pid>/mem)
+DumperPro --list-processes                 # Linux'ta da çalışır (0.6.6)
+DumperPro --pid 1234 --hex --hex-view 0x400000
 ```
 
 Tüm bayraklar: `DumperPro --help`
@@ -177,6 +186,7 @@ Tüm bayraklar: `DumperPro --help`
 | `GET /api/uploads/[id]` | Tam analiz sonucu (pe/functions/structs/enums/strings/extractors...) |
 | `GET /api/uploads/[id]/progress` | Canlı aşama/yüzde |
 | `GET /api/uploads/[id]/hex` · `POST` | Hex veri · AOB arama/patch/save |
+| `GET /api/uploads/[id]/graph` | Çağrı grafiği + akış izi (0.6.6) |
 | `GET/PUT /api/uploads/[id]/savegame` | Save tree oku · düzenle |
 | `GET /api/uploads/[id]/savegame/download` | Düzenlenmiş kopyayı indir |
 | `POST /api/uploads/[id]/codegen` | Kod üretimi — gövde: `{language, kind, filter?, limit?}` (`language`: cpp/csharp/python/rust/typescript/java/lua/json) |

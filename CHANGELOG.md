@@ -2,6 +2,42 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
+## [0.6.6] — 2026-12-04
+
+### Eklendi — Çağrı grafiği (`--graph`) + program akış izi (`--flow`) + Linux proses okuma
+
+**Neden:** Kullanıcı istekleri: (1) "dosyada API'leri-bağlı yolları-bunları
+çağıranlar ve bunların çağırdıkları ... graph gösterimi adresleriyle birlikte
+çağrıların birbirini gösteren bağlılıklarla", (2) "programın açılış ve
+sonrasındaki çağrılar ve süreci, programın kapanmasına doğru sıralanmış akışı
+fonksiyon/dizin/string/çağrı/hesaplama açıklamalı gösterecek çözümleme modülü",
+(3) "Windows dışında diğer sistem API'lerini araştır, incele, doğrula,
+projemize ekleyebilir miyiz", (4) "basit hızlı performans GUI versiyonunu
+yapılacaklar listesine kaydet".
+
+- **Yeni modül `src/graph/CallGraph.{h,cpp}`**: PE x64 (.pdata)/ELF64 (dynsym)
+  fonksiyon keşfi; E8/E9/FF 15 kenar taraması (site VA kayıtlı), IAT slot
+  eşleme (`PEImportDll.iatRvas` yeni), ELF PLT çözümü (.plt + .rela.plt +
+  .dynsym → "plt:open" düğümleri), RIP-goreli dize referansları, tahmini
+  hesaplama-yoğunluk skoru; çıktılar `callgraph.{txt,json,dot,csv}`
+- **Akış izi (`--flow`)**: TLS/init_array → entry → DFS pre-order keşif sırası
+  → exit/fini_array fazları; her adım Türkçe açıklamalı (API kategorisi, dize
+  kategorisi "dizin/dosya yolu", hesaplama notu); `flowtrace.{txt,json,dot}`
+- **`ProcLinuxReader`** (`ProcessReader.cpp` `#elif defined(__linux__)`):
+  `/proc/<pid>/mem` pread/pwrite + maps modül listesi + `--list-processes`
+  Linux'ta gerçek; `tests/proclinux_harness.cpp` **21/21 PASS**
+- **Web platformu**: `src/lib/analysis/callgraph.ts` + analyzer "graf" sekmesi
+  (katmanlı SVG graf, düğüm arama/detay paneli, akış izi listesi) +
+  `/api/uploads/[id]/graph` route; gerçek gcc .so ile PLT/kenar/akış doğrulandı
+- **Araştırma belgeleri**: `docs/CROSSPLATFORM.md` (Linux/Android/macOS/iOS
+  API tabloları + kabul/reddetme kararları + B-1..B-4 önerileri);
+  CAPABILITIES 1.27-1.29 + 2.4 öneri havuzu (A-1..A-8 geliştirme, B-1..B-8 yeni
+  yetenek) + açık madde: basit hızlı performans GUI versiyonu; RESEARCH 6-7
+- **Doğrulama**: `tests/graph_fixture.py` (sentetik PE32+ x64 + ELF64) +
+  `tests/graph_harness.cpp` **60/60 PASS**; regresyonlar fn/cdo/sig_shape/pak
+  (CLI e2e)/axml tümü PASS; PEFile'a `EntryPointRva`/`DataDirRva/Size`
+  erişimcileri (geriye-dönük uyumlu)
+
 ## [0.6.1] — 2026-12-04
 
 ### Eklendi — ELF canlı destek: GDB RSP gdbstub okuma katmanı (`--rsp`)

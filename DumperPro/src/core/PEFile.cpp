@@ -64,9 +64,10 @@ bool PEFile::Parse(const u8* data, size_t size, bool isMapped) {
 
     // Optional header (PE32+): ImageBase at +24, SizeOfImage at +56
     u32 optOff = peOff + 24;
-    imgBase_     = Rd64(data, optOff + 24);
-    sizeImage_   = Rd32(data, optOff + 56);
-    sizeHeaders_ = Rd32(data, optOff + 60);
+    imgBase_        = Rd64(data, optOff + 24);
+    sizeImage_      = Rd32(data, optOff + 56);
+    sizeHeaders_    = Rd32(data, optOff + 60);
+    entryPointRva_  = Rd32(data, optOff + 16);   // AddressOfEntryPoint (akis izi icin, 0.6.6)
 
     // data directories (PE32+): base at optOff + 112
     exportDirRva_  = Rd32(data, optOff + 112);
@@ -410,6 +411,9 @@ std::vector<PEImportDll> PEFile::Imports() const {
                     if (t == 0) break;
                     dll.funcCount++;
                     if (dll.funcs.size() < kMaxFuncsPerDll) {
+                        // IAT slot RVA: her zaman FirstThunk (ftRva) tablosunda;
+                        // thunkRva=oftRva olsa bile cagri slotu ftRva + j*8'dedir (0.6.6)
+                        dll.iatRvas.push_back(ftRva + j * 8);
                         if (t & 0x8000000000000000ull) {
                             dll.funcs.push_back("Ordinal#" + std::to_string(t & 0xFFFFull));
                         } else {

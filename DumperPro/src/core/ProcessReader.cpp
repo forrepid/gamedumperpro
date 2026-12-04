@@ -662,16 +662,645 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 
 } // namespace dumper
 
-#else // !defined(_WIN32)
+#elif defined(__linux__)
 
-// Win32 reader backends are excluded on non-Windows hosts (see CMakeLists.txt).
+// ============================================================================
+// Linux proses okuma backend'i (#elif __linux__ dali)
+//
+// Ne yapar:
+//   - ProcLinuxReader : /proc/<pid>/mem uzerinden pread/pwrite ile okuma/yazma
+//     (kismi okumalar donguyle tamamlanir; unmapped aralikta false + LastError
+//     doner). Moduller /proc/<pid>/maps satirlarindan ("start-end perms offset
+//     dev inode path") 'x' izinli + path dolu satirlarin path bazinda
+//     min-bas / max-son gruplanmasiyla uretilir (cap 512, base'e gore sirali).
+//     Ana modul = readlink /proc/<pid>/exe yolunun ilk x izinli araligi
+//     (yoksa ilk x izinli aralik).
+//   - CreateProcessReader : pid verildiyse dogrudan o pid; procName verildiyse
+//     /proc/[0-9]* taramasinda cmdline icerigiyle (NUL ayracli, case-insensitive
+//     substring) eslestirir. Basarisizlikta nullptr YERINE IsOK()==false +
+//     LastError dolu bir reader doner (Windows daliyla ayni sozlesme; main.cpp
+//     "if (!reader || !reader->IsOK())" ile karsilar).
+//   - ListLiveProcesses : /proc/[0-9]* numerik sirali taramasi; kernel
+//     thread'leri atlanir (cmdline bos VEYA maps okunamiyor); moduleCount +
+//     Unity/UE ipuclari + opsiyonel deep UE surum taramasi (exe dosyasinin ilk
+//     8 MiB'si uzerinde UniFormat::UeVersionStrings).
+//
+// Yetki gereksinimleri (kisa):
+//   - /proc/<pid>/mem acilimi o prosese "attach" izni ister: ayni kullanici
+//     veya root gerekir (baska kullanici prosesi okunamaz).
+//   - yama ptrace_scope (/proc/sys/kernel/yama/ptrace_scope) devreye girer:
+//     0 = ayni kullanici yeterli; 1 = yalnizca alt prosesler (fork edilen
+//     hedef OK, bagimsiz proses EACCES); 2+ = yalnizca root (CAP_SYS_PTRACE).
+//   - Write icin fd O_RDWR acilmalidir; reddedilirse O_RDONLY'ye duser ve
+//     Write() "read-only" hatasi dondurur (okuma yine de calisir).
+//   - kernelAssisted (--kernel) Linux'ta anlamsizdir: /proc/<pid>/mem zaten
+//     cekirdek uzerinden okur; yalnizca Log::Warn verilir.
+// ============================================================================
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <cerrno>
+#include <iterator>
+
+#include "file/UniFormat.h"   // deep taramada UniFormat::UeVersionStrings
+
+namespace dumper {
+
+namespace {
+
+constexpr u64    kMinValidVa  = 0x10000;     // mmap_min_addr alti asla mapli degil
+constexpr size_t kMaxIoChunk  = 0x40000000;  // tek pread/pwrite cagrisi icin sinir
+constexpr size_t kMaxModules  = 512;         // modul listesi cap'i
+constexpr size_t kMaxProcText = 8u << 20;    // /proc metin dosyalari icin okuma cap'i
+
+// errno -> okunabilir mesaj ("Permission denied [errno 13]")
+std::string ErrnoText(int e) {
+    char buf[256] = {};
+    std::string msg;
+#if defined(__GLIBC__)
+    const char* r = ::strerror_r(e, buf, sizeof(buf)); // GNU versiyonu char* doner
+    msg = r ? r : buf;
+#else
+    if (::strerror_r(e, buf, sizeof(buf)) == 0) msg = buf;
+#endif
+    while (!msg.empty() && (msg.back() == '\n' || msg.back() == ' ')) msg.pop_back();
+    if (msg.empty()) msg = "unknown error";
+    return msg + " [errno " + std::to_string(e) + "]";
+}
+
+// "a/b/c" -> "c" (ayrac yoksa girdiyi aynen dondurur)
+std::string BaseNameOf(const std::string& p) {
+    const size_t slash = p.find_last_of('/');
+    if (slash == std::string::npos) return p;
+    const std::string b = p.substr(slash + 1);
+    return b.empty() ? p : b;
+}
+
+inline std::string ProcDirPath(u32 pid)  { return "/proc/" + std::to_string(pid); }
+inline std::string ProcFilePath(u32 pid, const char* leaf) {
+    return ProcDirPath(pid) + "/" + leaf;
+}
+
+// /proc metin dosyalarini (cmdline / comm / maps) tek geciste okur
+bool ReadProcText(const std::string& path, std::string& out, size_t maxBytes = kMaxProcText) {
+    out.clear();
+    std::ifstream f(path, std::ios::binary);
+    if (!f.good()) return false;
+    std::string buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (buf.size() > maxBytes) buf.resize(maxBytes);
+    out = std::move(buf);
+    return true;
+}
+
+// /proc altindaki sayisal pid'leri numerik sirali toplar (/proc/[0-9]*)
+std::vector<u32> ScanPids() {
+    std::vector<u32> pids;
+    DIR* d = ::opendir("/proc");
+    if (!d) return pids;
+    while (struct dirent* de = ::readdir(d)) {
+        const char* n = de->d_name;
+        if (!n[0]) continue;
+        bool digits = true;
+        for (const char* c = n; *c; c++) {
+            if (*c < '0' || *c > '9') { digits = false; break; }
+        }
+        if (!digits) continue;
+        const u32 v = (u32)std::strtoul(n, nullptr, 10);
+        if (v) pids.push_back(v);
+    }
+    ::closedir(d);
+    std::sort(pids.begin(), pids.end());
+    return pids;
+}
+
+// readlink /proc/<pid>/exe (dosya silinmis ise " (deleted)" ekli doner)
+std::string ReadExeLink(u32 pid) {
+    char buf[4096];
+    const ssize_t n = ::readlink(ProcFilePath(pid, "exe").c_str(), buf, sizeof(buf) - 1);
+    if (n <= 0) return {};
+    return std::string(buf, (size_t)n);
+}
+
+// comm ilk satiri (kernel en fazla 15 karakter tutar)
+std::string ReadComm(u32 pid) {
+    std::string body;
+    if (!ReadProcText(ProcFilePath(pid, "comm"), body)) return {};
+    return body.substr(0, body.find('\n'));
+}
+
+// cmdline'in ilk arg'ini dondurur (arg0; NUL ayracli arg listesi)
+std::string FirstCmdlineArg(const std::string& cmdline) {
+    const size_t nul = cmdline.find('\0');
+    return str::Trim((nul == std::string::npos) ? cmdline : cmdline.substr(0, nul));
+}
+
+// proses gorunen adi: comm; bos ise cmdline arg0 basename
+std::string ProcessDisplayName(u32 pid) {
+    std::string name = str::Trim(ReadComm(pid));
+    if (name.empty()) {
+        std::string cl;
+        if (ReadProcText(ProcFilePath(pid, "cmdline"), cl)) name = BaseNameOf(FirstCmdlineArg(cl));
+    }
+    return name;
+}
+
+struct MapRange {
+    u64 start = 0;
+    u64 end   = 0;
+    bool exec = false;
+    std::string path; // bos olabilir (anonim sayfa); "[vdso]" gibi pseudo-path'ler dolu sayilir
+};
+
+// "7f8a2c000000-7f8a2c021000 r-xp 00000000 08:01 123456 /usr/lib/x.so"
+bool ParseMapsLine(const std::string& line, MapRange& out) {
+    // bicim: start-end perms offset dev inode [path]
+    const size_t dash = line.find('-');
+    if (dash == std::string::npos || dash == 0) return false;
+    const size_t sp1 = line.find(' ', dash);
+    if (sp1 == std::string::npos) return false;
+    const u64 start = std::strtoull(line.substr(0, dash).c_str(), nullptr, 16);
+    const u64 end   = std::strtoull(line.substr(dash + 1, sp1 - dash - 1).c_str(), nullptr, 16);
+    if (!start || end <= start) return false;
+
+    // perms: "rwxp" -> index 2 'x' ise calisir (executable) aralik
+    size_t p = sp1 + 1;
+    while (p < line.size() && line[p] == ' ') p++;
+    const size_t sp2 = line.find(' ', p);
+    if (sp2 == std::string::npos || sp2 - p < 3) return false;
+    const bool exec = (line[p + 2] == 'x');
+
+    // offset/dev/inode: 3 token atla; kalan (basta bosluklardan sonra) path
+    // (path bosluk icerabilir; sondan degil bastan ayristiririz)
+    size_t pos = sp2 + 1;
+    for (int i = 0; i < 3 && pos < line.size(); i++) {
+        while (pos < line.size() && line[pos] == ' ') pos++;
+        while (pos < line.size() && line[pos] != ' ') pos++;
+    }
+    while (pos < line.size() && line[pos] == ' ') pos++;
+
+    out.start = start;
+    out.end   = end;
+    out.exec  = exec;
+    out.path  = (pos < line.size()) ? str::Trim(line.substr(pos)) : "";
+    return true;
+}
+
+bool ReadMaps(u32 pid, std::vector<MapRange>& out) {
+    out.clear();
+    std::string body;
+    if (!ReadProcText(ProcFilePath(pid, "maps"), body)) return false;
+    size_t pos = 0;
+    while (pos < body.size()) {
+        size_t nl = body.find('\n', pos);
+        if (nl == std::string::npos) nl = body.size();
+        const std::string line = str::Trim(body.substr(pos, nl - pos));
+        pos = nl + 1;
+        if (line.empty()) continue;
+        MapRange m;
+        if (ParseMapsLine(line, m)) out.push_back(std::move(m));
+    }
+    return !out.empty();
+}
+
+// cmdline iceriginde (NUL ayracli arg listesi) case-insensitive substring arar;
+// kendi prosesimiz eslemeden haric tutulur
+u32 FindPidByCmdline(const std::string& procName) {
+    const std::string want = str::Lower(procName);
+    const u32 self = (u32)::getpid();
+    for (const u32 p : ScanPids()) {
+        if (p == self) continue;
+        std::string cl;
+        if (!ReadProcText(ProcFilePath(p, "cmdline"), cl) || cl.empty()) continue;
+        if (str::Lower(cl).find(want) != std::string::npos) return p;
+    }
+    return 0;
+}
+
+// eslesme bulunamazsa tanilama yardimci metni (Windows daliyla ayni tarz)
+std::string BuildNotFoundText(const std::string& what) {
+    std::string msg = "no process matching '" + what + "' found; running processes (first 15):";
+    const u32 self = (u32)::getpid();
+    size_t shown = 0;
+    for (const u32 p : ScanPids()) {
+        if (p == self) continue;
+        const std::string name = ProcessDisplayName(p);
+        if (name.empty()) continue;
+        if (shown == 15) {
+            msg += "\n  ... (use --pid <n> to attach to a specific process)";
+            break;
+        }
+        msg += "\n  pid " + std::to_string(p) + "  " + name;
+        shown++;
+    }
+    if (!shown) msg += "\n  (no visible processes; same-user or root permission may be required)";
+    return msg;
+}
+
+// ---------------------------------------------------------------------------
+// ProcLinuxReader - /proc tabanli IMemoryReader uygulamasi
+// ---------------------------------------------------------------------------
+class ProcLinuxReader final : public IMemoryReader {
+public:
+    // fabrika hatasi tasiyici: IsOK()==false + LastError ile donen inert ornek
+    ProcLinuxReader() = default;
+
+    explicit ProcLinuxReader(u32 pid) {
+        pid_ = pid;
+        if (!pid_) {
+            lastErr_ = "invalid pid 0";
+            return;
+        }
+
+        // proses hala yasiyor mu (/proc/<pid> dizini var mi)
+        struct stat st{};
+        if (::stat(ProcDirPath(pid_).c_str(), &st) != 0) {
+            lastErr_ = ProcDirPath(pid_) + " not found: the process has already exited";
+            return;
+        }
+
+        // once O_RDWR (Write / canli hex yamasi icin), reddedilirse O_RDONLY
+        const std::string memPath = ProcFilePath(pid_, "mem");
+        fd_ = ::open(memPath.c_str(), O_RDWR);
+        rw_ = (fd_ >= 0);
+        if (fd_ < 0) {
+            fd_ = ::open(memPath.c_str(), O_RDONLY);
+            if (fd_ >= 0)
+                Log::Warn("/proc/%u/mem opened read-only - live hex patch (--hex-live) unavailable", pid_);
+        }
+        if (fd_ < 0) {
+            const int e = errno;
+            lastErr_ = "open(" + memPath + ") failed: " + ErrnoText(e) +
+                       "; the process may have exited, or access is denied "
+                       "(same-user or root required; yama ptrace_scope may block "
+                       "cross-session attach; use --file)";
+            return;
+        }
+        ok_ = true;
+        EnumModules(); // en iyi caba; Modules() gerektiginde bir kez daha dener
+
+        if (targetName_.empty()) targetName_ = ResolveTargetName();
+        if (targetName_.empty()) targetName_ = "pid:" + std::to_string(pid_);
+
+        if (!mods_.empty()) {
+            Log::Ok("attached to %s (pid %u, %zu modules, main base %s)",
+                    targetName_.c_str(), pid_, mods_.size(), Hex(mainBase_).c_str());
+        } else {
+            Log::Warn("attached to %s (pid %u) but no executable mappings are visible",
+                      targetName_.c_str(), pid_);
+        }
+    }
+
+    ~ProcLinuxReader() override {
+        if (fd_ >= 0) ::close(fd_);
+    }
+
+    bool Read(u64 va, void* out, size_t size) override {
+        if (!ok_ || fd_ < 0) {
+            if (lastErr_.empty()) lastErr_ = "process not attached";
+            return false;
+        }
+        if (size == 0) return true;
+        if (!out) {
+            lastErr_ = "null output buffer";
+            return false;
+        }
+        if (va < kMinValidVa) {
+            lastErr_ = "read at " + Hex(va) + " rejected (near-null address)";
+            return false;
+        }
+        if (va > UINT64_MAX - (u64)size) {
+            lastErr_ = "read at " + Hex(va) + " overflows the address range";
+            return false;
+        }
+
+        u8* dst = (u8*)out;
+        size_t done = 0;
+        while (done < size) {
+            const size_t chunk = std::min<size_t>(size - done, kMaxIoChunk);
+            const ssize_t got = ::pread(fd_, dst + done, chunk, (off_t)(va + (u64)done));
+            if (got < 0) {
+                if (errno == EINTR) continue; // sinyal kesmesi: yeniden dene
+                memset(dst + done, 0, size - done);
+                lastErr_ = "pread failed at " + Hex(va + (u64)done) + ": " + ErrnoText(errno) +
+                           " (unmapped or protected range)";
+                return false;
+            }
+            if (got == 0) {
+                memset(dst + done, 0, size - done);
+                lastErr_ = "pread returned 0 at " + Hex(va + (u64)done) + " (unmapped range)";
+                return false;
+            }
+            // kismi okuma: gelen kadar ilerle, kalan icin yeniden dene
+            done += (size_t)got;
+        }
+        return true;
+    }
+
+    bool Write(u64 va, const void* data, size_t size) override {
+        if (!ok_ || fd_ < 0) {
+            if (lastErr_.empty()) lastErr_ = "process not attached";
+            return false;
+        }
+        if (size == 0) return true;
+        if (!rw_) {
+            lastErr_ = "write rejected: /proc/<pid>/mem was opened read-only (O_RDWR denied)";
+            return false;
+        }
+        if (!data) {
+            lastErr_ = "null input buffer";
+            return false;
+        }
+        if (va < kMinValidVa) {
+            lastErr_ = "write at " + Hex(va) + " rejected (near-null address)";
+            return false;
+        }
+        if (va > UINT64_MAX - (u64)size) {
+            lastErr_ = "write at " + Hex(va) + " overflows the address range";
+            return false;
+        }
+
+        const u8* src = (const u8*)data;
+        size_t done = 0;
+        while (done < size) {
+            const size_t chunk = std::min<size_t>(size - done, kMaxIoChunk);
+            const ssize_t put = ::pwrite(fd_, src + done, chunk, (off_t)(va + (u64)done));
+            if (put < 0) {
+                if (errno == EINTR) continue;
+                lastErr_ = "pwrite failed at " + Hex(va + (u64)done) + ": " + ErrnoText(errno);
+                return false;
+            }
+            if (put == 0) {
+                lastErr_ = "pwrite wrote 0 bytes at " + Hex(va + (u64)done);
+                return false;
+            }
+            // kismi yazma: yazilan kadar ilerle, kalan icin yeniden dene
+            done += (size_t)put;
+        }
+        return true;
+    }
+
+    std::vector<ModuleInfo> Modules() override {
+        if (mods_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        return mods_;
+    }
+
+    u64 MainModuleBase() override {
+        if (mods_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        return mainBase_;
+    }
+
+    std::string TargetName() override {
+        if (targetName_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        if (!targetName_.empty()) return targetName_;
+        return "pid:" + std::to_string(pid_);
+    }
+
+    bool IsLiveProcess() const override { return true; }
+
+    // fd acik VE /proc/<pid> hala mevcut (ucuz stat kontrolu yeterli; kill
+    // sinyali / zombie kontrolu bilerek yapilmaz)
+    bool IsOK() const override {
+        if (fd_ < 0) return false;
+        struct stat st{};
+        return ::stat(ProcDirPath(pid_).c_str(), &st) == 0;
+    }
+
+    std::string LastError() const override { return lastErr_; }
+
+    // fabrika yardimcisi (IMemoryReader parcasi degil)
+    void SetError(const std::string& m) { lastErr_ = m; }
+
+private:
+    void EnumModules() {
+        mods_.clear();
+        mainBase_ = 0;
+        enumAttempts_++;
+
+        exePath_ = ReadExeLink(pid_); // ana modulu tanimlamak icin
+
+        std::vector<MapRange> maps;
+        if (!ReadMaps(pid_, maps)) {
+            Log::Warn("cannot read /proc/%u/maps (process may have exited)", pid_);
+            return;
+        }
+
+        // 'x' izinli + path dolu satirlari path bazinda grupla:
+        // base = min(baslangic), size = max(son) - min(baslangic)
+        struct Acc { u64 minStart = 0; u64 maxEnd = 0; };
+        std::map<std::string, Acc> byPath;
+        u64 firstExecStart = 0; // ana modul fallback'i: ilk x izinli aralik
+        for (const MapRange& m : maps) {
+            if (!m.exec) continue;
+            if (!firstExecStart) firstExecStart = m.start;
+            if (m.path.empty()) continue;
+            Acc& a = byPath[m.path];
+            if (!a.minStart || m.start < a.minStart) a.minStart = m.start;
+            if (m.end > a.maxEnd) a.maxEnd = m.end;
+        }
+
+        for (const auto& kv : byPath) {
+            if (mods_.size() >= kMaxModules) {
+                Log::Warn("/proc/%u: module cap (%zu) reached, remaining mappings skipped",
+                          pid_, kMaxModules);
+                break;
+            }
+            ModuleInfo mi;
+            mi.name = BaseNameOf(kv.first);
+            mi.base = kv.second.minStart;
+            const u64 span = kv.second.maxEnd - kv.second.minStart;
+            mi.size = (span > 0xFFFFFFFFull) ? 0xFFFFFFFFull : (u32)span; // u32 tasmasina kelep
+            mods_.push_back(std::move(mi));
+        }
+
+        // base'e gore artan sira; PIE/non-PIE exe en dusuk tabanli oldugundan
+        // front() pratikte ana moduldir (main.cpp / HttpServer Mods.front() secer)
+        std::sort(mods_.begin(), mods_.end(),
+                  [](const ModuleInfo& a, const ModuleInfo& b) { return a.base < b.base; });
+
+        // ana modul tabani: exe yoluna ait ilk x izinli araligin baslangici;
+        // yoksa ilk x izinli aralik; hicbiri yoksa 0
+        if (!exePath_.empty()) {
+            const auto it = byPath.find(exePath_);
+            if (it != byPath.end()) mainBase_ = it->second.minStart;
+        }
+        if (!mainBase_) mainBase_ = firstExecStart;
+
+        if (targetName_.empty()) targetName_ = ResolveTargetName();
+    }
+
+    std::string ResolveTargetName() const {
+        // 1) exe basename (readlink /proc/<pid>/exe)
+        if (!exePath_.empty()) {
+            const std::string b = BaseNameOf(exePath_);
+            if (!b.empty()) return b;
+        }
+        // 2) cmdline arg0 basename
+        std::string cl;
+        if (ReadProcText(ProcFilePath(pid_, "cmdline"), cl)) {
+            const std::string arg0 = FirstCmdlineArg(cl);
+            if (!arg0.empty()) return BaseNameOf(arg0);
+        }
+        return {}; // cagiran taraf "pid:<n>"e dusuyor
+    }
+
+    int         fd_ = -1;
+    u32         pid_ = 0;
+    bool        ok_ = false;
+    bool        rw_ = false;          // fd O_RDWR acildi mi (Write destegi)
+    int         enumAttempts_ = 0;
+    u64         mainBase_ = 0;
+    std::string exePath_;
+    std::string targetName_;
+    std::string lastErr_;
+    std::vector<ModuleInfo> mods_;
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// CreateProcessReader - fabrika (MemoryReader.h'de deklare)
+// ---------------------------------------------------------------------------
+std::unique_ptr<IMemoryReader> CreateProcessReader(const std::string& procName, u32 pid, bool kernelAssisted) {
+    // --kernel Linux'ta yok sayilir: /proc/<pid>/mem zaten cekirdek uzerinden okur
+    if (kernelAssisted)
+        Log::Warn("--kernel Linux'ta yok sayildi (okuma /proc/<pid>/mem uzerinden)");
+
+    u32 targetPid = pid;
+    if (!targetPid) {
+        if (procName.empty()) {
+            auto r = std::make_unique<ProcLinuxReader>();
+            r->SetError("no target specified: use --process <name> or --pid <n>");
+            Log::Err("%s", r->LastError().c_str());
+            return r;
+        }
+        // /proc/[0-9]* taramasi: cmdline iceriginde case-insensitive substring
+        targetPid = FindPidByCmdline(procName);
+        if (!targetPid) {
+            auto r = std::make_unique<ProcLinuxReader>();
+            r->SetError(BuildNotFoundText(procName));
+            Log::Err("%s", r->LastError().c_str());
+            return r;
+        }
+    }
+
+    auto reader = std::make_unique<ProcLinuxReader>(targetPid);
+    if (!reader->IsOK())
+        Log::Err("%s", reader->LastError().c_str());
+    return reader;
+}
+
+// ---------------------------------------------------------------------------
+// ListLiveProcesses - canli proses listesi (--list-processes / serve /api/processes)
+// ---------------------------------------------------------------------------
+
+// deep tarama: exe dosyasinin ILK 8 MiB'sini okuyup UE surum dizelerini arar
+// (procfs "/proc/<pid>/exe" sihirli symlink'i silinmis exe'yi de acar)
+void DeepDetectUeVersionFromExe(u32 pid, ProcessListEntry& e) {
+    constexpr size_t kMaxRead = 8u << 20;
+    std::ifstream f(ProcFilePath(pid, "exe"), std::ios::binary);
+    if (!f.good()) return;
+    std::vector<char> buf(kMaxRead);
+    f.read(buf.data(), (std::streamsize)buf.size());
+    const size_t got = (size_t)f.gcount();
+    if (!got) return;
+    const std::vector<UeVersionHit> hits = UniFormat::UeVersionStrings((const u8*)buf.data(), got, 16);
+    // surum numarasi olmayan ham eslesmeleri atla ("++UE4+Release-" gibi surumsuz
+    // dize sabitleri binary icinde de bulunabilir); surumlu ilk hit'i al
+    for (const UeVersionHit& h : hits) {
+        if (h.version.empty()) continue;
+        // "5.1.1" -> "5.1" (Windows deep taramasiyla ayni ipucu bicimi)
+        const size_t dot2 = h.version.find('.', h.version.find('.') + 1);
+        e.hint = "UE " + (dot2 == std::string::npos ? h.version : h.version.substr(0, dot2));
+        e.hintDetail = "string " + h.raw + " (exe taramasi)";
+        return;
+    }
+}
+
+std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
+    std::vector<ProcessListEntry> out;
+
+    size_t deepDone = 0;
+    for (const u32 pid : ScanPids()) {
+        // kernel thread'leri atla: cmdline bos VEYA /proc/<pid>/maps okunamiyor
+        std::string cl;
+        if (!ReadProcText(ProcFilePath(pid, "cmdline"), cl) || cl.empty()) continue;
+        std::vector<MapRange> maps;
+        if (!ReadMaps(pid, maps) || maps.empty()) continue;
+
+        ProcessListEntry e;
+        e.pid = pid;
+        e.name = ProcessDisplayName(pid);
+        if (e.name.empty()) continue; // adi okunmayan proses listeye girmez
+        // NOT: kendi prosesimiz (getpid()) bilerek listede kalir; Windows dali
+        // kendini atlar ama Linux harness'i kendi kaydini dogrular.
+
+        // attach edilebilme: /proc/<pid>/mem O_RDONLY acilimi
+        const int mfd = ::open(ProcFilePath(pid, "mem").c_str(), O_RDONLY);
+        if (mfd >= 0) {
+            e.attachable = true;
+            ::close(mfd);
+        }
+
+        // modul sayisi: ayrik x izinli path sayisi (cap 64'e kadar say, sonra dur)
+        // + GameAssembly taramasi (Unity IL2CPP ipucu)
+        std::set<std::string> seen;
+        bool hasGameAssembly = false;
+        for (const MapRange& m : maps) {
+            if (!m.exec || m.path.empty()) continue;
+            if (seen.insert(m.path).second && e.moduleCount < 64)
+                e.moduleCount++;
+            if (!hasGameAssembly && str::Contains(str::Lower(m.path), "gameassembly"))
+                hasGameAssembly = true;
+        }
+
+        // ipucu kurallari (Linux tabanli): GameAssembly* -> UnrealEditor -> -Shipping
+        const std::string exeLower = str::Lower(BaseNameOf(ReadExeLink(pid)));
+        if (hasGameAssembly) {
+            e.hint = "Unity IL2CPP";
+            e.hintDetail = "module GameAssembly*";
+        } else if (exeLower.find("unrealeditor") != std::string::npos) {
+            e.hint = "UE Editor";
+            e.hintDetail = "image name UnrealEditor*";
+        } else if (exeLower.find("-shipping") != std::string::npos) {
+            e.hint = "UE";
+            e.hintDetail = "image name *-Shipping*";
+        }
+
+        // deep tarama: attach edilebilen proseslerde exe icerigi UE surumu arar
+        // (Unity hedefleri yeniden taranmaz; maxDeep cap'i CPU/IO frenidir)
+        if (deepScan && deepDone < maxDeep && e.attachable &&
+            (e.hint.empty() || e.hint == "UE")) {
+            e.deep = true;
+            deepDone++;
+            DeepDetectUeVersionFromExe(pid, e);
+        }
+
+        out.push_back(std::move(e));
+    }
+
+    // ScanPids zaten numerik sirali doner; sozlesme geregi yine de pid'e gore sirala
+    std::sort(out.begin(), out.end(),
+              [](const ProcessListEntry& a, const ProcessListEntry& b) { return a.pid < b.pid; });
+    return out;
+}
+
+} // namespace dumper
+
+#else // !defined(_WIN32) && !defined(__linux__)
+
+// Linux has its own process reader backend above (#elif __linux__). The Win32
+// reader backends remain Windows-only (see CMakeLists.txt); the remaining
+// non-Windows hosts (macOS/BSD) keep the inert stubs below.
 namespace dumper {
 
 std::unique_ptr<IMemoryReader> CreateProcessReader(const std::string& procName, u32 pid, bool kernelAssisted) {
     (void)procName;
     (void)pid;
     (void)kernelAssisted;
-    Log::Err("process mode requires a Windows build (Win32 API unavailable on this host)");
+    Log::Err("process mode requires a Windows or Linux build (no process reader backend on this host)");
     return nullptr;
 }
 

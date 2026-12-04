@@ -149,5 +149,50 @@ IoStoreReader) - RESEARCH'teki eski utoc magic tahmini ('TOCZ') kaynaklardan
 oyun paketi (varsa) uzerinden yol listesi eslesmesi.
 
 ---
+
+## 6. Cagri grafigi + program akis izi (0.6.6, kullanici istegi)
+
+Iki modul tek tasarim karari setiyle geldi (uygulama: src/graph/CallGraph.*,
+CAPABILITIES 1.27/1.28):
+
+1. **Fonksiyon keşfi katmanlari** (duyarlilik -> dogruluk sirasi):
+   PE x64 .pdata > ELF dynsym STT_FUNC > E8 rel32 hedef taramasi (binfold
+   sweep.rs muadili). Keşif katmani `format` etiketinde raporlanir.
+2. **Kenar taramasi decoder-free**: E8 (call), E9 (tail-call), FF 15/FF 25
+   (IAT slot), lea/mov reg,[rip+d32] (dize referansi). Disassembler
+   CATMAYIyoruz (Capstone bagimliligi projenin sifir-bagimlilik ilkesine
+   uymaz); yanlis-eslesme riski "tahmini" etiketiyle kabul edildi.
+3. **Adres uzayi**: PE -> VA = ImageBase+RVA; ELF -> vaddr; kenarlarin
+   `site` alani cagri komutunun VA'si (adresli baglilik gostermi istegi).
+4. **IAT slot esleme**: PEFile::Imports'a `iatRvas` paralel dizisi eklendi
+   (OriginalFirstThunk isim cozumu + FirstThunk slot adresi birlikte).
+5. **Boyut-0 dugum siniri**: entry/unknown dugumler dosyanin kalanini
+   taramasin diye sonraki fonksiyon baslangicine keklenir (binfold sweep
+   ayni yaklasim).
+6. **Akis izi siralama**: DFS pre-order (cagiran cagilandan once), cocuklar
+   cagri site adresi sirali; fazlar TLS/init_array -> entry -> calisma ->
+   exit/fini_array. Kullanici istegindeki "kapanmasina dogru siralanmis akis"
+   bu faz siralamasiyla karsilanir.
+7. **Cikti semalari**: "dumperpro-callgraph" / "dumperpro-flowtrace" (v1) -
+   web platformu (src/lib/analysis/callgraph.ts) ayni semayi uretir, UI
+   tek sekmede SVG graf + akis listesi gosterir.
+
+## 7. Windows-disi sistem API arastirmasi (0.6.6, kullanici istegi)
+
+Tam arastirma docs/CROSSPLATFORM.md'de; burada karar ozeti:
+
+- **Linux** `/proc/<pid>/mem` (pread/pwrite) + `/proc/pid/maps`: EKLENDI
+  (ProcLinuxReader, harness 21/21). `process_vm_readv` batch oneri (A-1).
+- **Android**: GDB RSP (0.6.1) birincil yol olarak korundu; SELinux
+  kisitlari nedeniyle cihaz-uzeri ptrace kapsamdisi. QEMU user-mode
+  `-gdb` hatti dokumante.
+- **macOS**: mach_vm_read + task_for_pid (entitlement) B-1/B-3 onerisi;
+  bu donemde kod yok, offline MachO analizi zaten var.
+- **Reddedilenler**: /dev/mem (STRICT_DEVMEM), userfaultfd, libmemunreachable,
+  iOS JB yollari - gerekceleri CROSSPLATFORM.md tablolarinda.
+
+---
 Bu dokuman yol haritasi maddeleriyle eslestirilir: 1 -> Dummy DLL, 2 -> ELF canli,
-3 -> FName sifreleme arastirmasi, 4 -> surucu imzalama, 5 -> pak listeleme.
+3 -> FName sifreleme arastirmasi, 4 -> surucu imzalama, 5 -> pak listeleme,
+6 -> cagri grafigi + akis izi, 7 -> platform API (CROSSPLATFORM.md).
+

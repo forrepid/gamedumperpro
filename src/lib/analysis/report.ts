@@ -125,6 +125,46 @@ export function buildReport(r: AnalysisResult): string {
     L.push("");
   }
 
+  if (r.callGraph) {
+    const cg = r.callGraph;
+    const apiNodes = cg.nodes.filter((n) => n.kind === "api").length;
+    L.push(section(`ÇAĞRI GRAFİĞİ (${cg.arch})`));
+    L.push(`Format          : ${cg.format} v${cg.version}`);
+    L.push(`Dugum/Kenar/API : ${cg.nodes.length} / ${cg.edges.length} / ${apiNodes} api dugumu`);
+    if (cg.truncated) L.push(`UYARI           : graf kesildi - ilk 1500 dugum / 20000 kenar (tamami listelenmez)`);
+    const top = [...cg.nodes]
+      .filter((n) => n.xrefsIn > 0)
+      .sort((a, b) => b.xrefsIn - a.xrefsIn)
+      .slice(0, 15);
+    if (top.length) {
+      L.push(sub("En cok cagrilan 15 fonksiyon (xrefsIn)"));
+      for (const n of top) {
+        L.push(
+          `  ${n.va}  ${n.name.slice(0, 32).padEnd(32)} gelis=${n.xrefsIn}  cikis=${n.callsOut}  api=${n.apis.length}  dize=${n.strings.length}`,
+        );
+      }
+    }
+    const sampleEdges = cg.edges.filter((e) => e.kind !== "api").slice(0, 12);
+    if (sampleEdges.length) {
+      L.push(sub("Ornek kenarlar"));
+      for (const e of sampleEdges) {
+        const a = cg.nodes[e.from];
+        const b = cg.nodes[e.to];
+        if (!a || !b) continue;
+        L.push(`  ${a.va} ${a.name} -> ${b.va} ${b.name} [${e.kind}] @${e.site}`);
+      }
+    }
+    L.push("");
+    if (cg.flow.length) {
+      L.push(section("AKIŞ İZİ (giris -> kapanis)"));
+      for (const s of cg.flow.slice(0, 40)) {
+        L.push(`  [${String(s.seq).padStart(3, "0")}] ${s.phase} x${s.depth}-indirimi ${s.va} ${s.name} - ${s.note}`);
+      }
+      if (cg.flow.length > 40) L.push(`  ... +${cg.flow.length - 40} adim (Graf sekmesinde tamami)`);
+      L.push("");
+    }
+  }
+
   if (r.structs && r.structs.structs.length > 0) {
     L.push(section(`STRUCTLAR (kurtarilan: ${r.structs.total})`));
     L.push(`Not             : ${r.structs.note ?? ""}`);

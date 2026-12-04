@@ -2,6 +2,8 @@
 // DumperPro Online - analiz sonuc tipleri (frontend ile paylasilir)
 // ----------------------------------------------------------------------------
 
+import type { CallGraphData } from "./callgraph";
+
 export type FileKind =
   | "pe" | "apk" | "zip" | "elf" | "dex" | "metadata" | "unknown"
   | "pak" | "utoc" | "ucas" | "uasset" | "umap" | "macho"
@@ -585,6 +587,7 @@ export interface AnalysisResult {
   vdf?: VdfInfo; // Steam VDF ozeti (Save Editor sekmesi)
   sdk?: SdkInfo; // uretilen SDK ciktilari (diskte: storage/sdk/<uploadId>)
   extractors?: ExtractorsInfo; // coklu cikarici ciktilari (Dumper-7 / Il2CppDumper / UnrealCEDumper / MemProcFS / LeechCore)
+  callGraph?: CallGraphData; // cagri grafigi + akis izi (PE/ELF; eski analizlerde yok)
   gamesIniSuggestion?: string;
   notes: string[];
   errors: string[]; // kismi parse uyarilari

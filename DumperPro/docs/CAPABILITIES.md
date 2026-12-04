@@ -603,6 +603,87 @@ uygulayan surucu icin Windows tarafinda uclu imzalama/yukleme kit seti
   adlandirilmis splatting degiskeni, sc.exe net tedavulleri) ve Windows
   makinesinde uygulanacak deneme akisi README bolum 6'da belgeli.
 
+### 1.27 Cagri grafigi: `--graph` (YENI - TAMAMLANDI 0.6.6)
+
+Dosyada API'ler - bagli yollar - cagiranlar/cagrilanlar - adresli graph ciktimi
+(kullanici istegi: "dosyada api leri-bagli yollari-bunlari cagiranlar ve bunlarin
+cagirdiklari ... graph gostermi adresleriyle birlikte cagirilarin birbirini
+gosteren bagliliklarla").
+
+- Yeni modul `src/graph/CallGraph.{h,cpp}`; `DumperPro --file <exe/so> --graph`.
+- Fonksiyon keşfi: PE x64 -> .pdata exception directory (kesin sinirlar;
+  `PEFile`'a `DataDirRva/Size` + `EntryPointRva` erisimcileri eklendi);
+  yoksa exec bolumlerde E8 rel32 hedef taramasi. ELF -> STT_FUNC dynsym;
+  stripped .so'da E8 taramasi.
+- Kenarlar: dogrudan call (E8 rel32, site VA kayitli), tail-call (E9 rel32),
+  IAT cagrisi (FF 15/FF 25 disp32 -> FirstThunk slot RVA -> "dll!func";
+  `PEImportDll.iatRvas` yeni paralel dizi), ELF PLT cagrisi (call -> .plt
+  girdisi -> .rela.plt r_offset -> .dynsym adi -> "plt:open" dugumu).
+- Dugum aciklamalari: api referanslari (dll/func/via/slotVa), RIP-goreli dize
+  referanslari (lea/mov reg,[rip+d32] -> .rdata/.data; ASCII + UTF-16LE),
+  tahmini hesaplama yogunlugu (imul/mul-div/shift opcode sayaci - heuristic).
+- Ciktilar: `callgraph.txt` (Turkce rapor: en cok cagrilan ilk 20, dll basina
+  api sayisi, ornek kenarlar), `callgraph.json`
+  (`{"format":"dumperpro-callgraph","version":1,...}` dugum+kenar+api+dize),
+  `callgraph.dot` (Graphviz; giris amber, api kesikli), `callgraph.csv`.
+- Kepenler: `--graph-max <n>` (default 1500 dugum), kenar 20000, dugum basina
+  8 dize / 16 api; boyut-0 dugumler (entry/unknown) sonraki fonksiyon
+  baslangicina keklenir.
+- Test: `tests/graph_fixture.py` (sentetik PE32+ x64: .pdata + kernel32 IAT +
+  "C:\Games\data.pak" dizesi + imul; sentetik ELF64: dynsym + .plt +
+  .rela.plt + .init_array + .rodata) + `tests/graph_harness.cpp` ->
+  **60/60 PASS**; gercin gcc -shared .so ile CLI e2e dogrulamasi.
+- Web platformu kopyasi: `src/lib/analysis/callgraph.ts` + analyzer "graf"
+  sekmesi (SVG katmanli graf + akis izi listesi; bkz. 1.28 web notu).
+
+### 1.28 Program akis izi: `--flow` (YENI - TAMAMLANDI 0.6.6)
+
+Kullanici istegi: "graph cozumu modulu ile program acilis ve sonrasindaki
+cagirilar ve sureci gosteren programin kapanmasina dogru siralanmis akisi
+ilgili fonksiyon/dizin/string/cagiri/hesaplama vb aciklamali gosterecek
+cozumleme yeni modulu".
+
+- `DumperPro --file <exe/so> --flow`; graf modulu uzerine kurulu (ayni
+  fonksiyon keşfi + kenarlar kullanilir).
+- Fazlar: `baslangic-oncesi` (PE TLS callback'leri / ELF .init_array
+  kuruculari) -> `baslangic` (giris noktasi) -> `calisma` (entry'den DFS
+  pre-order keşif sirasi; cocuklar cagri site adresine gore sirali) ->
+  `kapanis` (ExitProcess/TerminateProcess/exit/_exit/abort cagirisi olan
+  fonksiyonlar + ELF .fini_array yikicilari).
+- Her adim Turkce aciklamali: api kategorisi anahtar-kelime ile ("IAT:
+  kernel32!CreateFileW - dosya IO", "PLT: fopen - dosya IO"), dize kategorisi
+  ("dize: \"C:\Games\data.pak\" - dizin/dosya yolu"), hesaplama ("hesaplama-
+  yogun bolge (tahmini: imul/mul-div/shift skoru ...)").
+- Ciktilar: `flowtrace.txt` (numarali, derinlik girintili), `flowtrace.json`
+  (`{"format":"dumperpro-flowtrace",...}`), `flowtrace.dot` (faz renkli zaman
+  cizelgesi) + `callgraph.json` (akisin kaynagi).
+- Yontem notu ciktilarda acik: decoder-free (E8/E9/FF 15 + lea/mov rip);
+  tam disassembly degildir, tahmini bilgi.
+- Test: graph_harness PE+ELF akis kontrolleri (faz sirasi init < entry <
+  kapanis) - 60/60 kapsam icinde.
+
+### 1.29 Linux proses okuma + platform API arastirmasi (YENI - TAMAMLANDI 0.6.6)
+
+Kullanici istegi: "windows disinda diger sistem apilerinide arastir incele
+dogrula ve projemize ekleyebilirmiyiz bak".
+
+- Arastirma belgesi: `docs/CROSSPLATFORM.md` (Linux/Android/macOS/iOS API
+  tablolari, yetki gereksinimleri, kabul/reddedilen yollar, sonraki donem
+  onerileri B-1..B-4).
+- EKLENDI: `ProcLinuxReader` (`src/core/ProcessReader.cpp` `#elif
+  defined(__linux__)` dal) - `/proc/<pid>/mem` pread/pwrite + `/proc/<pid>/maps`
+  modul listesi + `/proc/<pid>/exe` ana modul; `CreateProcessReader` Linux'ta
+  artik gercek (pid veya cmdline taramasi); `ListLiveProcesses` Linux'ta
+  gercek (comm/cmdline/attachable/UE-Unity ipuclari + --deep exe taramasi).
+  Windows dali degismedi; macOS/diger `#else` stub'u korundu.
+- Dogrulama: `tests/proclinux_harness.cpp` fork-tabanli oz-test **21/21 PASS**
+  (Read/Write/Modules/MainModuleBase/TargetName/ListLiveProcesses + zarif
+  hatalar); `--list-processes` Linux'ta gercek cikti; gercin gcc -shared .so
+  ile `--graph`/`--flow` CLI e2e.
+- Sinirlar (kabul): baska kullanici prosesi okunamaz; ptrace_scope kisiti;
+  ana modul ELF oldugundan UE dump hatti (PE bekler) Linux exe'sinde durur
+  (ELF dump hatti oneri havuzu B-2).
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -629,6 +710,13 @@ uygulayan surucu icin Windows tarafinda uclu imzalama/yukleme kit seti
 - [x] Hex modu icin tarayici tabanli GUI (--serve entegrasyonu)
       - **TAMAMLANDI** (bkz. 1.18: /api/hex/* endpoint'leri + gomulu sayfa
       "Hex Duzenleyici" bolumu; CLI --hex tam yetenegini koruyor)
+- [x] Cagri grafigi (dosyada API'ler/bagli yollar/cagiran-cagrilan, adresli
+      graph ciktimi: dot/json/csv/txt) - **TAMAMLANDI** (bkz. 1.27)
+- [x] Program akis izi (acilis -> kapanis sirali, fonksiyon/dizin/string/
+      cagiri/hesaplama aciklamali) - **TAMAMLANDI** (bkz. 1.28)
+- [x] Windows-disi sistem API arastirmasi + ilk kod adimi (Linux
+      /proc/<pid>/mem okuma katmani) - **TAMAMLANDI** (bkz. 1.29 +
+      docs/CROSSPLATFORM.md)
 
 ### 2.2 Orta vade
 - [x] Dummy DLL uretimi (Il2CppDumper hizasi; C# assembly yazici)
@@ -676,6 +764,58 @@ uygulayan surucu icin Windows tarafinda uclu imzalama/yukleme kit seti
       encoded/non-encoded FPakEntry; .utoc IoStore Zen TOC + directory index
       agaci; sifreli index AES-ECB cozumu (--pakey/games.ini) + "sifreli
       index" etiketi; sentez fixture 62/62 PASS)
+
+### 2.4 Oneri havuzu - yeni temel yetenek arastirmasi (0.6.6, KULLANICI ISTEIGI)
+
+Kullanici istegi: "yeni temel yeteneklerler icin arastirma yap mevcutlari
+gelistirme yenilerini ekleme icin oneriler kullanicli sun". Arastirma yontemi:
+mevcut modul envanteri (CAPABILITIES 1.1-1.29) x hedef-platform ihtiyaclari
+x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
+
+**A - Mevcutlari gelistirme (dusuk risk, yuksek kazanim; once bunlar):**
+
+| # | Oneri | Bagli modul | Neden/etki |
+|---|---|---|---|
+| A-1 | `process_vm_readv` toplu (iovec) okuma ile ModuleImage snapshot hizlandirma | MemoryReader/LinuxProc | snapshot süresi dusus; B-1 (CROSSPLATFORM 5.3) |
+| A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) |
+| A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + 16-bit modrm E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam |
+| A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | "bu dizeyi kim kullanıyor" sorusu tek komut |
+| A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | web GUI olmadan da graf goruntuleme |
+| A-6 | DEX cagri grafigi: invoke-kind komutlari (0x6e..0x72) + method_ids cozumu | UniFormat/OatVdex | Android hattinda graf; ART hattiyla butunleme |
+| A-7 | UFunction cagri grafigi: functions.json'a callees (RF_Function markali) | ResultExport | UE semantik graf; web dumperpro sekmesine sasi |
+| A-8 | il2cpp metod yerel adresi -> graph dugum adlari (CodeRegistration metod pointerlari ile sub_XXX adlandirma) | graph + Il2CppBinary | IL2CPP hedefinde okunabilir graf |
+
+**B - Yeni temel yetenekler (araştirildi, siraya alindi):**
+
+| # | Oneri | Kaynak/karar | Oncelik |
+|---|---|---|---|
+| B-1 | macOS `mach_vm_read` okuma katmani (IMemoryReader) | CROSSPLATFORM.md 4/B-3; kullanici macOS'ta dogrulayacak | orta |
+| B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta |
+| B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk |
+| B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | orta |
+| B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | yuksek |
+| B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | yuksek |
+| B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk |
+| B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | orta |
+
+**C - Kullanici istegiyle yapilacaklar listesine alindi (ACIK MADDE):**
+
+- [ ] **Basit hizli performans GUI versiyonu** (kullanici notu: "programimizin
+      basit hizli performans gui veriyonu"). Not/kapsam onerisi: tek pencere;
+      hicbir web stack'e bagli olmayan hafif arayuz; adaylar (a) --serve gomulu
+      sayfalari genislet (sifir bagimlilik, mevcut HttpServer uzerinden) -
+      ONERILEN ILK ADIM; (b) TUI (terminal tabanli, ncurses benzeri) -
+      en hizli dusuk-bellek secenek; (c) yerel Win32/qt penceresi - en agir.
+      Performans ilkeleri: lazy yukleme, index'li arama, ciktilari diskten
+      yeniden okumadan onbellek, ilk acilista < 2 sn. Detayli kapsam bu
+      madde islenirken cikarilacak.
+
+### 2.5 Onay bekleyen arastirma notlari
+
+- GNames cikarma + veri tipi denetimi adimlarinin 2.2 kapsamina genisletilmesi
+  (onceki tur arastirmasindan tasind; kullanici onayi bekliyor).
+- `LEECH.md` icindeki vmm.dll + `LcReadScatter` notu resmi yol haritasi
+  satiri DEGILDIR - oneri havuzuna (A-1) tasindi.
 
 ---
 
