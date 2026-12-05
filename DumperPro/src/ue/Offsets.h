@@ -63,6 +63,11 @@ struct UEOffsets {
 
     // ---- UClass ----
     u32 clsCDOOff = 0;           // 0 => probe (ClassDefaultObject)
+    u32 clsScriptOff = 0;        // A-7 (0.7.0): UClass::Script TArray<u8> ofseti;
+                                 // 0 => devre disi (BP bytecode taramasi yok).
+                                 // games.ini: class.scriptoff = 0x... ile acilir
+                                 // (surume gore degisir; varsayilan YOK - sessiz
+                                 // yanlis ofset taramasi engellenir)
 
     // ---- UEnum ----
     u32 enumNamesOff = 0x30;     // TArray<TPair<FName, uint8>>

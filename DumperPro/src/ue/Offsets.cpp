@@ -46,6 +46,7 @@ u32* UEOffsets::Bind(const std::string& key) {
     if (key == "struct.propertiessize") return &stPropsSizeOff;
 
     if (key == "class.cdo")    return &clsCDOOff;
+    if (key == "class.scriptoff") return &clsScriptOff;   // A-7 (0.7.0)
     if (key == "enum.names")   return &enumNamesOff;
 
     if (key == "function.paramssize") return &fnParamsSizeOff;
@@ -73,7 +74,7 @@ std::map<std::string, u32*> UEOffsets::BindAllU32() {
         "property.map_key", "property.map_value", "property.enum",
         "property.bool_bytemask", "property.bool_fieldmask",
         "struct.super", "struct.children", "struct.childproperties", "struct.propertiessize",
-        "class.cdo", "enum.names",
+        "class.cdo", "class.scriptoff", "enum.names",
         "function.paramssize", "function.flags", "function.func",
     };
     std::map<std::string, u32*> out;

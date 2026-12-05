@@ -34,6 +34,10 @@ import { disassemble, buildPseudo } from "./disasm";
 import { parseIl2CppMetadata, looksLikeMetadata, parseIl2CppMetadataCore } from "./metadata";
 import { maybeAnalyzeIl2CppBinary } from "./il2cppbin";
 import { parseGameFiles } from "./gamefiles";
+import { parseUassetDeep } from "./ueasset";
+import { detectTexture, parseTexture } from "./texture";
+import { detectStoreManifest, parseStoreManifest } from "./storemanifest";
+import { parseCrashLog } from "./crashlog";
 import { parseVdex, parseOat, extractDex } from "./vdex";
 import { parsePdb } from "./pdb";
 import { analyzeMemoryDump } from "./mem";
@@ -193,6 +197,90 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
   let art: AnalysisResult["art"];
   let pdb: AnalysisResult["pdb"];
   let mem: AnalysisResult["mem"];
+  let texture: AnalysisResult["texture"];
+  let assetDeep: AnalysisResult["assetDeep"];
+  let storeManifest: AnalysisResult["storeManifest"];
+  let crashLog: AnalysisResult["crashLog"];
+
+  // --- 0.7.0: UE asset derin okuyucu (uasset/umap property agaci) ---
+  if (kind === "uasset" || kind === "umap") {
+    try {
+      const deep = parseUassetDeep(buf);
+      if (deep) {
+        // DB satiri korumasi: prop agaci ilk 48 export ile sinirlanir
+        let kept = 0;
+        for (const e of deep.exports) {
+          if (kept < 48 && e.props) {
+            kept++;
+            if (e.props.length > 250) e.props = e.props.slice(0, 250);
+          } else {
+            delete e.props;
+          }
+        }
+        if (deep.names.length > 2048) deep.names = deep.names.slice(0, 2048);
+        deep.imports = deep.imports.slice(0, 2000);
+        assetDeep = deep;
+        notes.push(
+          `Asset derinligi: ${deep.exportCount} export, ${deep.importCount} import` +
+            (deep.notes.length ? ` (${deep.notes.length} not)` : ""),
+        );
+      }
+    } catch (e) {
+      errors.push(`Asset derinligi hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // --- 0.7.0: doku konteyneri (DDS/KTX/PVR/ASTC) ---
+  if (kind === "unknown") {
+    try {
+      const tk = detectTexture(buf, fileName);
+      if (tk) {
+        const tinfo = parseTexture(buf, fileName);
+        if (tinfo) {
+          texture = tinfo;
+          notes.push(
+            `Doku konteyneri: ${tinfo.formatName} ${tinfo.width}x${tinfo.height}` +
+              ` (${tinfo.mipCount} mip, ${tinfo.decodable ? "cozulebilir" : "cozulemez"})`,
+          );
+        }
+      }
+    } catch (e) {
+      errors.push(`Doku analizi hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // --- 0.7.0: magaza manifestolari (Epic/Steam/GOG) ---
+  if (kind === "unknown" || kind === "savegame" || kind === "vdf") {
+    try {
+      const mk = detectStoreManifest(buf, fileName);
+      if (mk) {
+        const minfo = parseStoreManifest(buf, fileName);
+        if (minfo) {
+          storeManifest = minfo;
+          notes.push(
+            `Magaza manifestosu: ${minfo.kind}` +
+              (minfo.appName ? ` - ${minfo.appName}` : "") +
+              (minfo.fileCount !== undefined ? ` (${minfo.fileCount} dosya)` : ""),
+          );
+        }
+      }
+    } catch (e) {
+      errors.push(`Magaza manifestosu hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // --- 0.7.0: cokme gunlugu + .NET demystify (yalnizca metin-benzeri dosyalar) ---
+  if (kind === "unknown" && buf.length <= 8 * 1024 * 1024) {
+    try {
+      const cl = parseCrashLog(buf);
+      if (cl) {
+        crashLog = cl;
+        notes.push(`Cokme gunlugu: ${cl.exceptionCount} istisna (${cl.engine})`);
+      }
+    } catch (e) {
+      errors.push(`Cokme gunlugu hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   // --- ortak oyun dosyalari (pak/utoc/uasset/macho) ---
   if (kind === "pak" || kind === "utoc" || kind === "ucas" || kind === "uasset" || kind === "umap" || kind === "macho") {
@@ -493,6 +581,10 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
     art,
     pdb,
     mem,
+    texture,
+    assetDeep,
+    storeManifest,
+    crashLog,
     // savegame/vdf: queue.ts dinamik zenginlestirme ile doldurulur (bellek limiti)
     gamesIniSuggestion: buildGamesIniSuggestion({ file: { name: fileName, size: buf.length, sha256 }, kind, engine } as AnalysisResult),
     notes,

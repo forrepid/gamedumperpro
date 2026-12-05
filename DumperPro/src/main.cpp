@@ -88,10 +88,11 @@ struct Options {
     fs::path bindiffB;                      //                (target)
     fs::path bindiffJson;                   // opsiyonel JSON ciktisi
 
-    // ---- graph/flow/xref modu (cagri grafigi + akis izi + xref, 0.6.6/0.6.7) ----
+    // ---- graph/flow/xref/cfg modu (cagri grafigi + akis izi + xref, 0.6.6/0.6.7; cfg 0.7.0) ----
     bool graph = false;                     // --graph: cagri grafigi (dot/json/csv/txt)
     bool flow = false;                      // --flow: acilis -> kapanis akis izi
     bool xref = false;                      // --graph-xref: string/api ters indeks (B-5/A-4)
+    bool cfg = false;                       // --cfg: temel blok grafigi (B-4, 0.7.0)
     std::string xrefQuery;                  // --graph-xref sorgu metni (opsiyonel)
     int graphMax = 1500;                    // --graph-max: dugum kepeni
 };
@@ -118,9 +119,12 @@ static void PrintUsage() {
         "  DumperPro.exe --serve                       local web upload mode (default port 8420)\n"
         "  DumperPro.exe --bindiff old.exe new.exe     binary diff: function GUIDs + similarity\n"
         "  DumperPro.exe --file oyun.exe --graph       cagri grafigi (dot/json/csv/txt)\n"
+        "  DumperPro.exe --file oyun.dex --graph       DEX cagri grafigi (invoke-kind + method_ids)\n"
+        "  DumperPro.exe --file oyun.exe --cfg         temel blok grafigi (cfg.json + dongu ozeti)\n"
         "  DumperPro.exe --file oyun.exe --flow        program akis izi (acilis -> kapanis)\n"
         "  DumperPro.exe --file oyun.exe --graph-xref Health   string/api xref sorgu\n"
         "  DumperPro.exe --file lib.so --graph --graph-max 4000  dugum kepeni ayari\n"
+        "  DumperPro.exe --file GameAssembly.dll --metadata m.dat --graph  il2cpp adli graf\n"
         "\n"
         "IL2CPP binary matching (Il2CppDumper second half):\n"
         "  DumperPro.exe --file GameAssembly.dll --metadata global-metadata.dat\n"
@@ -166,7 +170,13 @@ static void PrintUsage() {
         "  --bindiff-json <f>    with --bindiff: also write a machine-readable JSON report\n"
         "  --graph               call graph from --file (x64 PE / ELF64 x86-64): E8/E9/FF 15\n"
         "                        edges, IAT/PLT api refs, string refs, compute density;\n"
-        "                        outputs callgraph.{txt,json,dot,csv} (DOT -> Graphviz)\n"
+        "                        DEX input: invoke-kind opcodes + method_ids (dex graph);\n"
+        "                        outputs callgraph.{txt,json,dot,csv} (DOT -> Graphviz);\n"
+        "                        --metadata ile: il2cpp metod adlari dugumlere yazilir\n"
+        "  --cfg                 temel blok grafigi (B-4): fonksiyon basina jcc/jmp/ret\n"
+        "                        blok bolme (decoder-free uzunluk cozucu), successors +\n"
+        "                        dongu adayi sayisi; outputs cfg.json (+ ozet); --graph\n"
+        "                        ile birlikte kullanilabilir\n"
         "  --flow                program flow trace from --file: TLS/init_array -> entry ->\n"
         "                        DFS discovery order -> exit/fini paths, Turkish annotated\n"
         "                        (function/directory/string/call/computation notes);\n"
@@ -239,6 +249,7 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
         }
         else if (a == "--bindiff-json") { std::string v; if (!next(v)) return false; o.bindiffJson = v; }
         else if (a == "--graph") { o.graph = true; }
+        else if (a == "--cfg") { o.cfg = true; }
         else if (a == "--flow") { o.flow = true; }
         else if (a == "--graph-xref") {
             o.xref = true;
@@ -315,17 +326,18 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
     if (o.hex && !anyHexAction) { err = "--hex needs an action: --hex-view/--hex-code/--hex-binary/--hex-type/--hex-search/--hex-patch"; return false; }
     if (o.hexLive && modes != 1) { err = "--hex-live requires --process or --pid"; return false; }
     if (!o.hex && anyHexAction) { err = "hex actions require --hex"; return false; }
-    // ---- graph/flow/xref dogrulamalari (0.6.6/0.6.7) ----
-    if (o.graph || o.flow || o.xref) {
-        if (o.file.empty()) { err = "--graph/--flow/--graph-xref requires --file <x64 PE veya ELF64>"; return false; }
-        const int gmodes = (o.graph ? 1 : 0) + (o.flow ? 1 : 0) + (o.xref ? 1 : 0);
-        if (gmodes > 1) { err = "use --graph or --flow or --graph-xref, not more than one"; return false; }
-        if (o.hex) { err = "--graph/--flow/--graph-xref cannot be combined with --hex"; return false; }
-        if (!o.metadata.empty()) { err = "--graph/--flow/--graph-xref cannot be combined with --metadata"; return false; }
+    // ---- graph/flow/xref/cfg dogrulamalari (0.6.6/0.6.7; cfg 0.7.0) ----
+    if (o.graph || o.cfg || o.flow || o.xref) {
+        if (o.file.empty()) { err = "--graph/--cfg/--flow/--graph-xref requires --file <x64 PE veya ELF64>"; return false; }
+        // graph+cfg birlikte kullanilabilir; flow/xref birbirinden ve grafikten ayrilir
+        const int gmodes = ((o.graph || o.cfg) ? 1 : 0) + (o.flow ? 1 : 0) + (o.xref ? 1 : 0);
+        if (gmodes > 1) { err = "use --graph/--cfg or --flow or --graph-xref, not more than one group"; return false; }
+        if (o.hex) { err = "--graph/--cfg/--flow/--graph-xref cannot be combined with --hex"; return false; }
+        if (!o.metadata.empty() && (o.flow || o.xref)) { err = "--flow/--graph-xref cannot be combined with --metadata"; return false; }
         if (!o.device.empty() || !o.rsp.empty() || !o.process.empty() || o.pid) {
-            err = "--graph/--flow works on offline files only (--file)"; return false;
+            err = "--graph/--cfg/--flow works on offline files only (--file)"; return false;
         }
-        if (modes > 1) { err = "--graph/--flow requires exactly one target: --file"; return false; }
+        if (modes > 1) { err = "--graph/--cfg/--flow requires exactly one target: --file"; return false; }
     } else if (modes > 0 && (o.graphMax != 1500)) {
         err = "--graph-max requires --graph or --flow"; return false;
     }
@@ -914,8 +926,11 @@ static int RunBindiffMode(const Options& opt) {
 }
 
 // ---------------------------------------------------------------------------
-// --graph modu: cagri grafigi (call graph) - PE x64 / ELF64 x86-64 (0.6.6)
+// --graph modu: cagri grafigi (call graph) - PE x86/x64 / ELF64 x86-64 (0.6.6);
+// DEX (A-6, 0.7.0): invoke-kind opkodlari + method_ids cozumu.
 // Ciktilar: callgraph.txt (Turkce), callgraph.json, callgraph.dot, callgraph.csv
+// --cfg (B-4, 0.7.0): temel blok grafigi -> cfg.json + ozet.
+// --metadata (A-8, 0.7.0): il2cpp metod adlari graf dugumlerine yazilir.
 // ---------------------------------------------------------------------------
 static int RunGraphMode(const Options& opt) {
     Log::Banner("DumperPro - Cagri Grafigi");
@@ -930,15 +945,56 @@ static int RunGraphMode(const Options& opt) {
 
     graph::CgGraph g;
     g.file = opt.file.filename().string();
-    if (!graph::CallGraph::Build(data.data(), data.size(), (size_t)opt.graphMax, g)) {
+    const bool isDex = data.size() >= 4 && memcmp(data.data(), "dex\n", 4) == 0;
+    if (isDex) {
+        if (!graph::CallGraph::BuildDex(data.data(), data.size(), (size_t)opt.graphMax, g)) {
+            FailWithHint("DEX cagri grafigi kurulamadi: " + g.err,
+                         "beklenen: gecerli DEX (dex\n magic) + class_data + code_item");
+            return 4;
+        }
+    } else if (!graph::CallGraph::Build(data.data(), data.size(), (size_t)opt.graphMax, g)) {
         FailWithHint("cagri grafigi kurulamadi: " + g.err,
-                     "desteklenen formatlar: x64 PE (exe/dll/sys) ve ELF64 x86-64 (so)");
+                     "desteklenen formatlar: x64 PE (exe/dll/sys), ELF64 x86-64 (so) ve DEX");
         return 4;
     }
     Log::Info("Format: %s | arch: %s", g.format.c_str(), g.arch.c_str());
     Log::Info("Dugumler: %zu | Kenarlar: %zu | API refs: %zu | Dize refs: %zu%s",
               g.nodes.size(), g.edges.size(), g.apis.size(), g.strings.size(),
               g.truncated ? " [kepeni]" : "");
+
+    // ---- A-8 (0.7.0): il2cpp metod adresleri -> dugum adlari (--metadata) ----
+    if (!opt.metadata.empty()) {
+        Il2Metadata meta;
+        Il2BinaryResult binres;
+        bool okPair = false;
+        std::error_code mec;
+        if (fs::exists(opt.metadata, mec) && !mec) {
+            std::ifstream mf(opt.metadata, std::ios::binary);
+            std::vector<u8> mdata((std::istreambuf_iterator<char>(mf)), std::istreambuf_iterator<char>());
+            if (Il2CppMetadataParser::LooksLikeMetadata(mdata.data(), mdata.size()) &&
+                Il2CppMetadataParser::Parse(mdata.data(), mdata.size(), meta) && meta.valid) {
+                okPair = Il2CppBinaryMatch::Match(data.data(), data.size(), meta, binres);
+            }
+        }
+        if (okPair && binres.resolvedCount) {
+            const auto vaName = Il2CppBinaryMatch::BuildVaNameMap(meta, binres);
+            u32 renamed = 0;
+            for (graph::CgNode& n : g.nodes) {
+                auto it = vaName.find(n.va);
+                if (it == vaName.end()) continue;
+                // yalnizca otomatik adlar degisir (sub_/loc_/bos); export/dynsym adi korunur
+                if (n.name.empty() || n.name.rfind("sub_", 0) == 0 || n.name.rfind("loc_", 0) == 0) {
+                    n.name = it->second;
+                    renamed++;
+                }
+            }
+            Log::Ok("il2cpp dugum adlari: %u / %llu metod adresi eslesti (%s)",
+                    renamed, (unsigned long long)binres.resolvedCount, opt.metadata.filename().string().c_str());
+        } else {
+            Log::Warn("il2cpp eslestirme basarisiz - dugum adlari degismedi: %s",
+                      binres.lastError.empty() ? "metadata okunamadi" : binres.lastError.c_str());
+        }
+    }
 
     fs::path outDir = opt.outDir.empty()
         ? fs::path("DumperPro_Out") / (str::SanitizeIdent(opt.file.stem().string()) + "_graph_" + TimeStampDir())
@@ -948,12 +1004,30 @@ static int RunGraphMode(const Options& opt) {
 
     const std::string txt = graph::CallGraph::BuildTxt(g);
     Log::Raw(txt);
-    const std::pair<const char*, std::string> files[] = {
+    std::vector<std::pair<const char*, std::string>> files = {
         {"callgraph.txt", txt},
         {"callgraph.json", graph::CallGraph::BuildJson(g)},
         {"callgraph.dot", graph::CallGraph::BuildDot(g)},
         {"callgraph.csv", graph::CallGraph::BuildCsv(g)},
     };
+
+    // ---- B-4 (0.7.0): temel blok grafigi (--cfg) ----
+    if (opt.cfg) {
+        if (isDex) {
+            Log::Warn("--cfg DEX girisinde desteklenmez (yalnizca PE/ELF)");
+        } else {
+            graph::CallGraph::CfgGraph cfg;
+            if (graph::CallGraph::BuildCfg(g, data.data(), data.size(), cfg)) {
+                Log::Raw(graph::CallGraph::BuildCfgTxt(cfg));
+                files.push_back({"cfg.json", graph::CallGraph::BuildCfgJson(cfg)});
+                Log::Ok("CFG tamam: %u fonksiyon, %u blok%s", (unsigned)cfg.funcs.size(),
+                        cfg.blockCount, cfg.truncatedFuncs ? " [kepeni]" : "");
+            } else {
+                Log::Warn("CFG kurulamadi: %s", cfg.err.c_str());
+            }
+        }
+    }
+
     for (const auto& [name, content] : files) {
         const fs::path p = outDir / name;
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
@@ -1454,8 +1528,8 @@ int main(int argc, char** argv) {
         return RunBindiffMode(opt);
     }
 
-    // ---- cagri grafigi / akis izi / xref modu (0.6.6/0.6.7, yalniz --file) ----
-    if (opt.graph) {
+    // ---- cagri grafigi / akis izi / xref / cfg modu (0.6.6-0.7.0, yalniz --file) ----
+    if (opt.graph || opt.cfg) {
         return RunGraphMode(opt);
     }
     if (opt.flow) {
@@ -1942,8 +2016,12 @@ int main(int argc, char** argv) {
         std::vector<FuncJsonRec> funcs;
         size_t funcCount = 0;
         if (CollectFunctionsJson(ctx, funcs)) {
+            // A-7 (0.7.0): BP bytecode sinif-duzeyi cagri kumeleri (yalnizca
+            // games.ini class.scriptoff acikken dolu; aksi halde bos liste)
+            std::vector<BpCallsRec> bpCalls;
+            CollectBpCalls(ctx, bpCalls);
             if (WriteFunctionsJson(outDir / "functions.json", funcs,
-                                   gameName, ver.Str(), mod.Name, mod.Base)) {
+                                   gameName, ver.Str(), mod.Name, mod.Base, &bpCalls)) {
                 funcCount = funcs.size();
             }
         }

@@ -202,6 +202,16 @@ bool UniFormat::ParseDex(const u8* d, size_t sz, DexInfo& out) {
     out.fieldIdsSize   = Rd32(0x50);
     out.methodIdsSize  = Rd32(0x58);
     out.classDefsSize  = Rd32(0x60);
+    // A-6 (0.7.0): offset alanlari (sayilar sacma olsa bile ham okunur;
+    // tuketici tarafindan sinir kontrolu yapilir)
+    out.stringIdsOff   = Rd32(0x3C);
+    out.typeIdsOff     = Rd32(0x44);
+    out.protoIdsOff    = Rd32(0x4C);
+    out.fieldIdsOff    = Rd32(0x54);
+    out.methodIdsOff   = Rd32(0x5C);
+    out.classDefsOff   = Rd32(0x64);
+    out.dataSize       = Rd32(0x68);
+    out.dataOff        = Rd32(0x6C);
     return true;
 }
 
@@ -577,6 +587,98 @@ bool UniFormat::ParseDexStrings(const u8* d, size_t sz, DexStrings& out,
         }
     }
     return out.decoded > 0;
+}
+
+// ---------------------------------------------------------------------------
+// A-6 (0.7.0): DEX method_ids cozumu (cagri grafigi isimleri)
+// ---------------------------------------------------------------------------
+namespace {
+
+// string_ids[idx] -> string_data_item (uleb utf16_len + MUTF-8)
+bool DexStringAt(const u8* d, size_t sz, u32 idsOff, u32 idsSize, u32 idx, std::string& out) {
+    out.clear();
+    if (idx >= idsSize || !idsOff) return false;
+    const u64 idOff = idsOff + (u64)idx * 4;
+    if (idOff + 4 > sz) return false;
+    const u32 dataOff = Rd32LE(d + idOff);
+    if (!dataOff || dataOff >= sz) return false;
+    // uleb128 utf16_size
+    size_t p = dataOff;
+    u64 units = 0; int shift = 0;
+    while (p < sz && shift <= 28) {
+        const u8 b = d[p++];
+        units |= (u64)(b & 0x7F) << shift;
+        if (!(b & 0x80)) break;
+        shift += 7;
+    }
+    if (units == 0 || units > 8192) return false;
+    size_t endP = 0;
+    return DecodeMutf8(d, sz, p, (size_t)units, &endP, out);
+}
+
+// type_ids[idx] -> tip tanimlayicisi ("Lcom/foo/Bar;")
+bool DexTypeDescAt(const u8* d, size_t sz, const DexInfo& dx, u32 idx, std::string& out) {
+    if (idx >= dx.typeIdsSize || !dx.typeIdsOff) return false;
+    const u64 tOff = dx.typeIdsOff + (u64)idx * 4;
+    if (tOff + 4 > sz) return false;
+    const u32 descIdx = Rd32LE(d + tOff);
+    return DexStringAt(d, sz, dx.stringIdsOff, dx.stringIdsSize, descIdx, out);
+}
+
+// proto_ids[protoIdx] -> "(param;param)ret" (parameters type_list + return)
+std::string DexProtoAt(const u8* d, size_t sz, const DexInfo& dx, u32 protoIdx) {
+    if (protoIdx >= dx.protoIdsSize || !dx.protoIdsOff) return "";
+    const u64 pOff = dx.protoIdsOff + (u64)protoIdx * 12;   // {shortyIdx, returnTypeIdx, parametersOff}
+    if (pOff + 12 > sz) return "";
+    const u32 retIdx = Rd32LE(d + pOff + 4);
+    const u32 paramsOff = Rd32LE(d + pOff + 8);
+    std::string out = "(";
+    if (paramsOff && paramsOff + 4 <= sz) {
+        const u32 n = Rd32LE(d + paramsOff);
+        const u32 capN = std::min<u32>(n, 32);   // prototip param kepeni
+        for (u32 k = 0; k < capN; k++) {
+            const u64 eOff = paramsOff + 4 + (u64)k * 2;
+            if (eOff + 2 > sz) break;
+            const u32 tIdx = Rd16LE(d + eOff);
+            std::string td;
+            if (DexTypeDescAt(d, sz, dx, tIdx, td)) out += td;
+            else out += "?";
+        }
+        if (n > capN) out += "...";
+    }
+    out += ")";
+    std::string ret;
+    if (DexTypeDescAt(d, sz, dx, retIdx, ret)) out += ret;
+    else out += "?";
+    return out;
+}
+
+} // namespace
+
+u32 UniFormat::ParseDexMethodIds(const u8* d, size_t sz, const DexInfo& dx,
+                                 std::vector<DexMethodRef>& out, size_t cap) {
+    out.clear();
+    if (!d || sz < 0x70 || !dx.valid) return 0;
+    if (!dx.methodIdsSize || !dx.methodIdsOff || dx.methodIdsOff >= sz) return 0;
+    if (cap == 0 || cap > 200000) cap = 200000;   // A-6 method kepeni
+
+    const u32 n = std::min<u32>(dx.methodIdsSize, (u32)cap);
+    out.resize(n);
+    u32 resolved = 0;
+    for (u32 i = 0; i < n; i++) {
+        const u64 mOff = dx.methodIdsOff + (u64)i * 8;  // method_id_item: u16 classIdx, u16 protoIdx, u32 nameIdx
+        if (mOff + 8 > sz) break;
+        const u32 classIdx = Rd16LE(d + mOff);
+        const u32 protoIdx = Rd16LE(d + mOff + 2);
+        const u32 nameIdx  = Rd32LE(d + mOff + 4);
+        DexMethodRef& r = out[i];
+        DexTypeDescAt(d, sz, dx, classIdx, r.cls);
+        DexStringAt(d, sz, dx.stringIdsOff, dx.stringIdsSize, nameIdx, r.name);
+        r.proto = DexProtoAt(d, sz, dx, protoIdx);
+        r.ok = !r.cls.empty() && !r.name.empty();
+        if (r.ok) resolved++;
+    }
+    return resolved;
 }
 
 // ---------------------------------------------------------------------------

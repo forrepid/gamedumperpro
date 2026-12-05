@@ -971,10 +971,10 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | A-2 | ELF dump hatti: `--process` Linux'ta ELF ana modul snapshot -> UE4SO tarzi cikti | UniFormat + FileReader | Linux hedefte tam dumper akisi (B-2) | **TAMAMLANDI 0.6.8** (bkz. 1.32-A2) |
 | A-3 | `--graph` icin PE32 (x86) destegi: PEFile x86 parse + decoder-free E8 sayac | graph/PEFile | eski 32-bit oyun exe'leri kapsam | **TAMAMLANDI 0.6.9** (bkz. 1.33) |
 | A-4 | Cagri grafigine xref tablosu: string->fonksiyon ve api->fonksiyon ters indeks + `--graph-xref <sorgu>` | graph | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
-| A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | web GUI olmadan da graf goruntuleme |
-| A-6 | DEX cagri grafigi: invoke-kind komutlari (0x6e..0x72) + method_ids cozumu | UniFormat/OatVdex | Android hattinda graf; ART hattiyla butunleme |
-| A-7 | UFunction cagri grafigi: functions.json'a callees (RF_Function markali) | ResultExport | UE semantik graf; web dumperpro sekmesine sasi |
-| A-8 | il2cpp metod yerel adresi -> graph dugum adlari (CodeRegistration metod pointerlari ile sub_XXX adlandirma) | graph + Il2CppBinary | IL2CPP hedefinde okunabilir graf |
+| A-5 | --serve'ye graf sayfasi: callgraph.json'dan gomulu SVG (HexTool deseni) | HttpServer | **TAMAMLANDI 0.7.0** (GET /graph: gomulu JSON+vanilla JS SVG, arama/tooltip; + /dashboard + /out rotalari) |
+| A-6 | DEX cagri grafigi: invoke-kind komutlari (0x6e..0x72) + method_ids cozumu | UniFormat/OatVdex | **TAMAMLANDI 0.7.0** (BuildDex: class_defs->class_data->code_item yuruyusu, 35c/45c; sentetik DEX ile dogrulandi) |
+| A-7 | UFunction cagri grafigi: functions.json'a callees (RF_Function markali) | ResultExport | **TAMAMLANDI 0.7.0** (native govde E8 rel32 callees kayit duzeyi + BP EX_* sinif duzeyi BpCallsRec; games.ini class.scriptoff opt-in) |
+| A-8 | il2cpp metod yerel adresi -> graph dugum adlari (CodeRegistration metod pointerlari ile sub_XXX adlandirma) | graph + Il2CppBinary | **TAMAMLANDI 0.7.0** (--metadata ile: BuildVaNameMap VA->"Ns.Class:Method"; yalnizca sub_/loc_/bos adlar degisir) |
 
 **B - Yeni temel yetenekler (araştirildi, siraya alindi):**
 
@@ -983,11 +983,11 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | B-1 | macOS `mach_vm_read` okuma katmani (IMemoryReader) | CROSSPLATFORM.md 4/B-3; kullanici macOS'ta dogrulayacak | orta |
 | B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta |
 | B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk |
-| B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | orta |
+| B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | **TAMAMLANDI 0.7.0** (cfg.json + dongu ozeti; decoder-free uzunluk cozucu; graph_test.dll ile dogrulandi) |
 | B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | **TAMAMLANDI 0.6.7** (bkz. 1.31) |
 | B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk |
-| B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | orta |
+| B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | **TAMAMLANDI 0.7.0-web** (src/lib/analysis/ueasset.ts: import/export tablolari + property agaci + JSON; C++ UniFormat tarafindan bagimsiz) |
 
 **C - Kullanici istegiyle yapilacaklar listesine alindi (ACIK MADDE):**
 
@@ -999,7 +999,20 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
       en hizli dusuk-bellek secenek; (c) yerel Win32/qt penceresi - en agir.
       Performans ilkeleri: lazy yukleme, index'li arama, ciktilari diskten
       yeniden okumadan onbellek, ilk acilista < 2 sn. Detayli kapsam bu
-      madde islenirken cikarilacak.
+      madde islenirken cikarilacak. Ilk adim olarak --serve dashboard + graf
+      sayfasi (A-5) bu tur islenecek (bkz. 1.34-A5).
+
+**D - Kullanici istegi: 6 depo entegrasyon arastirmasi (0.7.0; detay:
+   docs/INTEGRATION-RESEARCH.md):**
+
+| # | Depo | Lisans | Plan | Durum |
+|---|---|---|---|---|
+| D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC3/BC4/BC5 + ETC1/ETC2 RGB/RGBA) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0** |
+| D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | ACIK MADDE |
+| D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0** |
+| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + (ileri) WebGL mesh | ACIK MADDE |
+| D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
+| D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (hata-mesaj-zinciri kismi: faz 2) |
 
 ### 2.5 Onay bekleyen arastirma notlari
 

@@ -585,6 +585,10 @@ export interface AnalysisResult {
   mem?: MemInfo; // minidump / raw+memmap bellegi (LeechCore benzeri)
   savegame?: SaveGameInfo; // UE GVAS .sav ozeti (Save Editor sekmesi)
   vdf?: VdfInfo; // Steam VDF ozeti (Save Editor sekmesi)
+  texture?: TextureInfo; // 0.7.0: doku konteyneri (DDS/KTX/PVR/ASTC)
+  assetDeep?: UassetDeepInfo; // 0.7.0: uasset/umap derin parse (prop agaci ilk 48 export)
+  storeManifest?: StoreManifestInfo; // 0.7.0: Epic/Steam/GOG manifestosu
+  crashLog?: CrashLogInfo; // 0.7.0: cokme gunlugu + .NET demystify
   sdk?: SdkInfo; // uretilen SDK ciktilari (diskte: storage/sdk/<uploadId>)
   extractors?: ExtractorsInfo; // coklu cikarici ciktilari (Dumper-7 / Il2CppDumper / UnrealCEDumper / MemProcFS / LeechCore)
   callGraph?: CallGraphData; // cagri grafigi + akis izi (PE/ELF; eski analizlerde yok)
@@ -677,6 +681,152 @@ export interface PdbResult {
   udtNames: string[]; // cap 300
   udtTotal: number;
   sections: PdbSectionInfo[];
+  notes: string[];
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.0: UE asset derin okuyucu (ueasset.ts - UAssetAPI davranisi referans)
+// ---------------------------------------------------------------------------
+
+export interface UassetPropNode {
+  name: string;
+  type: string;
+  structType?: string;
+  value: string | number | boolean | null;
+  children?: UassetPropNode[];
+  size?: number;
+}
+
+export interface UassetExportEntry {
+  index: number;
+  name: string;
+  className: string;
+  superName?: string;
+  offset: number;
+  size: number;
+  props?: UassetPropNode[];
+  propCount: number;
+  note?: string;
+}
+
+export interface UassetImportEntry {
+  index: number;
+  className: string;
+  outerName?: string;
+  objectName: string;
+}
+
+export interface UassetDeepInfo {
+  kind: "uasset";
+  valid: boolean;
+  engineVersion: string;
+  legacyFileVersion: number;
+  packageFlags: number;
+  nameCount: number;
+  importCount: number;
+  exportCount: number;
+  names: string[];
+  imports: UassetImportEntry[];
+  exports: UassetExportEntry[];
+  notes: string[];
+  error?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.0: Doku cozucu (texture.ts - AssetRipper.TextureDecoder davranisi referans)
+// ---------------------------------------------------------------------------
+
+export type TextureContainer = "dds" | "ktx" | "ktx2" | "pvr" | "astc" | "raw-blob" | null;
+
+export interface TextureInfo {
+  kind: Exclude<TextureContainer, null>;
+  valid: boolean;
+  width: number;
+  height: number;
+  mipCount: number;
+  formatName: string;
+  formatFamily: "bc" | "etc" | "astc" | "pvr" | "rgba" | "unknown";
+  srgb: boolean;
+  dataOffset: number;
+  dataSize: number;
+  blockW: number;
+  blockH: number;
+  decodable: boolean;
+  notes: string[];
+  error?: string;
+}
+
+export interface TextureDecodeResult {
+  width: number;
+  height: number;
+  formatName: string;
+  container: string;
+  png: string; // data URI (base64) - onizleme
+  pngSize: number;
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.0: Magaza manifestolari (storemanifest.ts) + cokme gunlugu (crashlog.ts)
+// ---------------------------------------------------------------------------
+
+export type StoreManifestKind =
+  | "epic-manifest"
+  | "epic-item"
+  | "epic-xml"
+  | "steam-acf"
+  | "steam-depot-manifest"
+  | "gog-galaxy";
+
+export interface StoreManifestFileEntry {
+  name: string;
+  size: number;
+  hash?: string;
+}
+
+export interface StoreManifestInfo {
+  kind: StoreManifestKind;
+  valid: boolean;
+  appName?: string;
+  displayName?: string;
+  buildVersion?: string;
+  appOrDepotId?: string;
+  fileCount?: number;
+  totalSize?: number;
+  chunkCount?: number;
+  chunkTotalSize?: number;
+  files?: StoreManifestFileEntry[];
+  cdnUrls?: string[];
+  fields?: Record<string, string>;
+  notes: string[];
+  error?: string;
+}
+
+export type DemystKind = "normal" | "async" | "iterator" | "lambda" | "localfunc" | "system" | "unknown";
+
+export interface DemystFrame {
+  original: string;
+  resolved: string;
+  kind: DemystKind;
+}
+
+export interface CrashException {
+  type: string;
+  message: string;
+  frames: DemystFrame[];
+  rawFrames: string[];
+  count: number;
+  firstLine: number;
+  topSourceFrame?: string;
+}
+
+export interface CrashLogInfo {
+  kind: "crashlog";
+  valid: boolean;
+  engine: "unity" | "dotnet" | "ue" | "unknown";
+  exceptionCount: number;
+  exceptions: CrashException[];
+  platformHints: string[];
   notes: string[];
   error?: string;
 }

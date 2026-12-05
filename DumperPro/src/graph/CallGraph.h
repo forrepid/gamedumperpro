@@ -80,6 +80,7 @@ struct CgGraph {
     std::string format;     // "PE x64 (.pdata, N fonksiyon)" / "ELF64 x86-64 (dynsym)" ...
     std::string arch;       // "x64" | "x86-64" | "AArch64" ...
     std::string file;       // kaynak dosya adi (rapor basliklari)
+    std::string graphKind;  // "pe-elf" | "dex" (A-6: dugum/kenar semasi ayni)
     u64 imageBase = 0;
     u32 entryIdx = ~0u;     // kind==Entry dugum indeksi
     std::vector<CgNode> nodes;
@@ -98,6 +99,16 @@ public:
     // raw dosya iceriginden graf kurar. maxNodes: toplam dugum kepeni.
     // Fatal olmayan durumlarda true doner (bos graf gecerli sonuctur).
     static bool Build(const u8* data, size_t size, size_t maxNodes, CgGraph& out);
+
+    // ---- A-6 (0.7.0): DEX cagri grafigi (--file foo.dex --graph) ----
+    // dex bytecode invoke-kind opkodlari (0x6e..0x72 35c / 0x74..0x78 45c;
+    // her iki duzendeki method index BBBB = code unit[1]) + method_ids
+    // cozumu (UniFormat::ParseDexMethodIds). Dugum: method_ids girdisi
+    // (smali adi "Lcls;->name(proto)"); node.va = method_ids INDEXI (DEX'te
+    // VA yoktur), edge.site = insns byte ofseti. class_defs -> class_data
+    // -> code_item yuruyusu; kepenler: kMaxDexMethods/kMaxInvokesPerMethod
+    // + kMaxEdges + maxNodes.
+    static bool BuildDex(const u8* data, size_t size, size_t maxNodes, CgGraph& out);
 
     // ---- cagri grafigi ciktilari ----
     static std::string BuildTxt(const CgGraph& g);
@@ -122,6 +133,39 @@ public:
     static std::string BuildFlowTxt(const std::vector<FlowStep>& steps, const CgGraph& g);
     static std::string BuildFlowJson(const std::vector<FlowStep>& steps, const CgGraph& g);
     static std::string BuildFlowDot(const std::vector<FlowStep>& steps, const CgGraph& g);
+
+    // ---- B-4 (0.7.0): temel blok grafigi (--cfg) ----
+    // Fonksiyon basina leader-tabanli CFG: jcc (0F 8x rel32 / 7x rel8),
+    // jmp (EB/E9), ret (C3/C2) uclarindan bolme; minimal uzunluk cozucu
+    // (prefix + opcode uzunlugu + ModRM/SIB/disp/imm) ile dogrusal yuruyus.
+    // successor'lar: jcc hedefi + fallthrough; ziyaret edilen VA seti ile
+    // dongu korumasi. DEX girisinde anlamsizdir (yalnizca PE/ELF).
+    struct CfgBlock {
+        u64 start = 0, end = 0;      // [start, end) VA araligi
+        std::vector<u64> succs;      // jcc hedefi + fallthrough (VA)
+        bool truncated = false;      // kepen/uzunluk cozulmedi -> erken bitis
+    };
+    struct CfgFunc {
+        u64 va = 0;
+        std::string name;
+        u32 backEdges = 0;           // dongu adayi: geri giden kenar sayisi
+        std::vector<CfgBlock> blocks;
+    };
+    struct CfgGraph {
+        std::string file;
+        std::string arch;
+        u64 imageBase = 0;
+        std::vector<CfgFunc> funcs;
+        u32 blockCount = 0;
+        u32 truncatedFuncs = 0;      // kepen uygulanan fonksiyon sayisi
+        std::string err;
+    };
+
+    // g: fonksiyon keşfi icin Build() sonucu (PE/ELF; DEX girisinde false)
+    static bool BuildCfg(const CgGraph& g, const u8* data, size_t size, CfgGraph& out,
+                         u32 maxBlocksPerFunc = 4096, u32 maxBlocksTotal = 65536);
+    static std::string BuildCfgTxt(const CfgGraph& c);
+    static std::string BuildCfgJson(const CfgGraph& c);
 };
 
 } // namespace graph

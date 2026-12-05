@@ -48,6 +48,8 @@ import {
   Type,
   Wand2,
   XCircle,
+  ImageIcon,
+  AlertTriangle,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -64,7 +66,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { tokenizeCodeLine, type HighlightState } from "@/lib/highlight";
 import { DATA_TYPE_GROUPS, resolveDataType, type DataType } from "@/lib/analysis/hex";
-import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo } from "@/lib/analysis/types";
+import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo, UassetPropNode } from "@/lib/analysis/types";
 import type { CallGraphData, CallGraphNode, FlowStep } from "@/lib/analysis/callgraph";
 import CodegenTab from "@/components/codegen-tab";
 import SaveEditorTab from "@/components/save-editor-tab";
@@ -303,6 +305,78 @@ interface AnalysisResultShape {
     maxDepth: number;
     sampleKeys: string[];
   }; // Steam VDF ozeti
+  // 0.7.0: 6-depo entegrasyon sekmeleri (doku/asset/magaza/cokme)
+  texture?: {
+    kind: string;
+    valid: boolean;
+    width: number;
+    height: number;
+    mipCount: number;
+    formatName: string;
+    formatFamily: string;
+    srgb: boolean;
+    dataOffset: number;
+    dataSize: number;
+    decodable: boolean;
+    notes: string[];
+    error?: string;
+  };
+  assetDeep?: {
+    valid: boolean;
+    engineVersion: string;
+    legacyFileVersion: number;
+    nameCount: number;
+    importCount: number;
+    exportCount: number;
+    names: string[];
+    imports: { index: number; className: string; objectName: string }[];
+    exports: {
+      index: number;
+      name: string;
+      className: string;
+      superName?: string;
+      offset: number;
+      size: number;
+      propCount: number;
+      note?: string;
+      props?: UassetPropNode[];
+    }[];
+    notes: string[];
+    error?: string;
+  };
+  storeManifest?: {
+    kind: string;
+    valid: boolean;
+    appName?: string;
+    displayName?: string;
+    buildVersion?: string;
+    appOrDepotId?: string;
+    fileCount?: number;
+    totalSize?: number;
+    chunkCount?: number;
+    chunkTotalSize?: number;
+    files?: { name: string; size: number; hash?: string }[];
+    cdnUrls?: string[];
+    fields?: Record<string, string>;
+    notes: string[];
+    error?: string;
+  };
+  crashLog?: {
+    valid: boolean;
+    engine: string;
+    exceptionCount: number;
+    exceptions: {
+      type: string;
+      message: string;
+      count: number;
+      firstLine: number;
+      topSourceFrame?: string;
+      frames: { original: string; resolved: string; kind: string }[];
+    }[];
+    platformHints: string[];
+    notes: string[];
+    error?: string;
+  };
   sdk?: {
     generator: string;
     files: { name: string; kind: string; size: number }[];
@@ -1468,6 +1542,30 @@ function ResultPanel({
                 Cikaricilar
               </TabsTrigger>
             )}
+            {r.texture && (
+              <TabsTrigger value="doku" className={TRIGGER_CLS}>
+                <ImageIcon className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                Doku
+              </TabsTrigger>
+            )}
+            {r.assetDeep && (
+              <TabsTrigger value="asset" className={TRIGGER_CLS}>
+                <Braces className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                Asset ({r.assetDeep.exportCount})
+              </TabsTrigger>
+            )}
+            {r.storeManifest && (
+              <TabsTrigger value="magaza" className={TRIGGER_CLS}>
+                <Package className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                Magaza
+              </TabsTrigger>
+            )}
+            {r.crashLog && (
+              <TabsTrigger value="cokme" className={TRIGGER_CLS}>
+                <AlertTriangle className="mr-1.5 h-3.5 w-3.5 text-red-400" />
+                Cokme ({r.crashLog.exceptionCount})
+              </TabsTrigger>
+            )}
             <TabsTrigger value="rapor" className={TRIGGER_CLS}>
               Rapor
             </TabsTrigger>
@@ -2515,6 +2613,34 @@ function ResultPanel({
           {(r.savegame || r.vdf) && (
             <TabsContent value="save" className="mt-4">
               <SaveEditorTab uploadId={detail.upload.id} isVdf={r.kind === "vdf"} />
+            </TabsContent>
+          )}
+
+          {/* ---------- DOKU (0.7.0) ---------- */}
+          {r.texture && (
+            <TabsContent value="doku" className="mt-4">
+              <TextureTab uploadId={detail.upload.id} info={r.texture} />
+            </TabsContent>
+          )}
+
+          {/* ---------- ASSET DERINLIGI (0.7.0) ---------- */}
+          {r.assetDeep && (
+            <TabsContent value="asset" className="mt-4">
+              <AssetDeepTab uploadId={detail.upload.id} deep={r.assetDeep} />
+            </TabsContent>
+          )}
+
+          {/* ---------- MAGAZA MANIFESTOSU (0.7.0) ---------- */}
+          {r.storeManifest && (
+            <TabsContent value="magaza" className="mt-4">
+              <StoreManifestTab m={r.storeManifest} />
+            </TabsContent>
+          )}
+
+          {/* ---------- COKME GUNLUGU (0.7.0) ---------- */}
+          {r.crashLog && (
+            <TabsContent value="cokme" className="mt-4">
+              <CrashLogTab cl={r.crashLog} />
             </TabsContent>
           )}
 
@@ -4938,6 +5064,378 @@ function ExtractorsTab({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 0.7.0 sekmeleri: Doku / Asset Derinligi / Magaza Manifestosu / Cokme Gunlugu
+// (6-depo entegrasyonu: TextureDecoder / UAssetAPI / EpicManifestParser /
+//  Ben.Demystifier davranislari referans - docs/INTEGRATION-RESEARCH.md)
+// ============================================================================
+
+function TextureTab({ uploadId, info }: { uploadId: string; info: NonNullable<AnalysisResultShape["texture"]> }) {
+  const [data, setData] = useState<{ info: typeof info; image?: { width: number; height: number; dataUri: string; size: number }; error?: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [channel, setChannel] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/uploads/${uploadId}/texture${channel ? `?ch=${channel}` : ""}`)
+      .then((res) => res.json())
+      .then((j) => {
+        if (live) setData(j.ok ? j : null);
+      })
+      .catch(() => {
+        if (live) setData(null);
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [uploadId, channel]);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="Format" value={info.formatName} />
+        <MiniStat label="Boyut" value={`${info.width}x${info.height}`} />
+        <MiniStat label="Mip" value={`${info.mipCount}`} />
+        <MiniStat label="Konteyner" value={info.kind.toUpperCase()} />
+      </div>
+      {!info.decodable && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+          {info.formatName} bu surumde cozulmuyor (faz 2) - yalnizca baslik bilgileri gosterilir.
+          {info.notes.length > 0 && <div className="mt-1 text-[11px] text-amber-200/80">{info.notes.join(" · ")}</div>}
+        </div>
+      )}
+      {data?.error && (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">{data.error}</div>
+      )}
+      {loading ? (
+        <div className="flex h-48 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950/60">
+          <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
+        </div>
+      ) : data?.image ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {["", "r", "g", "b", "a"].map((ch) => (
+              <Button
+                key={ch || "rgb"}
+                size="sm"
+                variant={channel === ch ? "default" : "outline"}
+                className={channel === ch ? "bg-emerald-600 text-zinc-950 hover:bg-emerald-500" : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"}
+                onClick={() => setChannel(ch)}
+              >
+                {ch ? ch.toUpperCase() : "RGB"}
+              </Button>
+            ))}
+            <span className="ml-auto text-[11px] text-zinc-500">
+              {data.image.width}x{data.image.height} · {formatBytes(data.image.size)} PNG
+            </span>
+            <a href={data.image.dataUri} download={`${uploadId}_doku.png`}>
+              <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+                <Download className="mr-1.5 h-3.5 w-3.5" />
+                PNG indir
+              </Button>
+            </a>
+          </div>
+          <div className="flex justify-center rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+            <img
+              src={data.image.dataUri}
+              alt="Doku onizleme"
+              className="max-h-[360px] max-w-full object-contain"
+              style={{ imageRendering: info.width > 64 ? "auto" : "pixelated" }}
+            />
+          </div>
+        </div>
+      ) : (
+        info.decodable && (
+          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 text-xs text-zinc-500">
+            Cozum verisi alinamadi (ayrinti: /api/uploads/{uploadId}/texture).
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
+function PropNodeView({ node, depth }: { node: UassetPropNode; depth: number }) {
+  const isBranch = node.children && node.children.length > 0;
+  if (depth > 6) return null;
+  return (
+    <div className={depth > 0 ? "ml-3 border-l border-zinc-800 pl-2" : ""}>
+      <div className="flex flex-wrap items-baseline gap-1.5 py-0.5 text-[11px]">
+        <span className="font-medium text-zinc-200">{node.name}</span>
+        <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-zinc-400">
+          {node.type}
+        </Badge>
+        {node.structType && (
+          <span className="text-[10px] text-emerald-400/80">{node.structType}</span>
+        )}
+        {isBranch ? (
+          <span className="text-zinc-500">({node.children!.length})</span>
+        ) : (
+          <span className="max-w-[520px] break-all text-sky-300">{String(node.value ?? "null")}</span>
+        )}
+      </div>
+      {isBranch && node.children!.map((ch, i) => <PropNodeView key={i} node={ch} depth={depth + 1} />)}
+    </div>
+  );
+}
+
+function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<AnalysisResultShape["assetDeep"]> }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+
+  const ql = q.toLowerCase();
+  const exports = ql
+    ? deep.exports.filter(
+        (e) =>
+          e.name.toLowerCase().includes(ql) ||
+          e.className.toLowerCase().includes(ql) ||
+          (e.props ?? []).some((pr) => pr.name.toLowerCase().includes(ql)),
+      )
+    : deep.exports;
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="Surum" value={deep.engineVersion} />
+        <MiniStat label="Export" value={`${deep.exportCount}`} />
+        <MiniStat label="Import" value={`${deep.importCount}`} />
+        <MiniStat label="Isim" value={`${deep.nameCount}`} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          placeholder="Export/property ara..."
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className="h-8 max-w-xs border-zinc-700 bg-zinc-950 text-xs"
+        />
+        <a href={`/api/uploads/${uploadId}/assetdeep?json=1`}>
+          <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            JSON indir
+          </Button>
+        </a>
+        <span className="text-[11px] text-zinc-500">{exports.length} export listelendi</span>
+      </div>
+      <div className="max-h-[440px] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 scrollbar-thin">
+        {exports.slice(0, 200).map((e) => (
+          <div key={e.index} className="border-b border-zinc-800/60 last:border-b-0">
+            <button
+              className="flex w-full flex-wrap items-center gap-2 px-3 py-2 text-left text-xs hover:bg-zinc-900"
+              onClick={() => setOpen(open === e.index ? null : e.index)}
+              aria-expanded={open === e.index}
+            >
+              <span className="font-medium text-zinc-200">{e.name}</span>
+              <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-emerald-400">
+                {e.className}
+              </Badge>
+              {e.superName && <span className="text-[10px] text-zinc-500">: {e.superName}</span>}
+              <span className="ml-auto text-[10px] text-zinc-500">
+                {formatBytes(e.size)} · {e.propCount} prop
+                {e.props ? "" : " (ozet)"}
+              </span>
+            </button>
+            {open === e.index && (
+              <div className="border-t border-zinc-800/60 bg-zinc-950/80 px-3 py-2">
+                {e.props && e.props.length > 0 ? (
+                  e.props.map((pr, i) => <PropNodeView key={i} node={pr} depth={0} />)
+                ) : (
+                  <div className="py-1 text-[11px] text-zinc-500">
+                    {e.propCount > 0
+                      ? `Tam property agaci icin: /api/uploads/${uploadId}/assetdeep`
+                      : "property yuruyusu yok (unversioned/kisim/ozet)"}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {exports.length === 0 && <div className="p-4 text-xs text-zinc-500">Eslesme yok</div>}
+      </div>
+      {deep.notes.length > 0 && (
+        <div className="text-[11px] text-zinc-500">Notlar: {deep.notes.join(" · ")}</div>
+      )}
+    </div>
+  );
+}
+
+function StoreManifestTab({ m }: { m: NonNullable<AnalysisResultShape["storeManifest"]> }) {
+  const kindLabel: Record<string, string> = {
+    "epic-manifest": "Epic .manifest (chunked)",
+    "epic-item": "Epic .item / cloudappmanifest",
+    "epic-xml": "Epic BuildManifest.xml",
+    "steam-acf": "Steam appmanifest (.acf)",
+    "steam-depot-manifest": "Steam depot manifest (yuzeyel)",
+    "gog-galaxy": "GOG Galaxy cache",
+  };
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-[10px] text-emerald-300">
+            {kindLabel[m.kind] ?? m.kind}
+          </Badge>
+          {!m.valid && (
+            <Badge variant="outline" className="border-red-500/40 bg-red-500/10 text-[10px] text-red-300">
+              cozum kisitli
+            </Badge>
+          )}
+          {m.displayName && <span className="text-sm font-semibold text-zinc-100">{m.displayName}</span>}
+          {m.appName && m.appName !== m.displayName && (
+            <span className="text-xs text-zinc-400">{m.appName}</span>
+          )}
+          {m.buildVersion && (
+            <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[10px] text-amber-300">
+              {m.buildVersion}
+            </Badge>
+          )}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <MiniStat label="ID" value={m.appOrDepotId ?? "-"} />
+          <MiniStat label="Dosya" value={m.fileCount !== undefined ? `${m.fileCount}` : "-"} />
+          <MiniStat label="Toplam Boyut" value={m.totalSize !== undefined ? formatBytes(m.totalSize) : "-"} />
+          <MiniStat label="Chunk" value={m.chunkCount !== undefined ? `${m.chunkCount}` : "-"} />
+        </div>
+      </div>
+      {m.files && m.files.length > 0 && (
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-zinc-400">Dosya listesi ({m.files.length})</div>
+          <div className="max-h-[300px] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 scrollbar-thin">
+            <table className="w-full text-[11px]">
+              <tbody>
+                {m.files.slice(0, 500).map((f, i) => (
+                  <tr key={i} className="border-b border-zinc-800/50 last:border-b-0">
+                    <td className="px-3 py-1.5 text-zinc-300">{f.name}</td>
+                    <td className="whitespace-nowrap px-3 py-1.5 text-right text-zinc-500">{formatBytes(f.size)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {m.cdnUrls && m.cdnUrls.length > 0 && (
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-zinc-400">CDN adresleri</div>
+          <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-[11px] text-sky-300">
+            {m.cdnUrls.slice(0, 8).map((u, i) => (
+              <div key={i} className="break-all">{u}</div>
+            ))}
+          </div>
+        </div>
+      )}
+      {m.fields && Object.keys(m.fields).length > 0 && (
+        <div>
+          <div className="mb-1.5 text-xs font-medium text-zinc-400">Alanlar</div>
+          <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-[11px]">
+            {Object.entries(m.fields).slice(0, 20).map(([k, v]) => (
+              <div key={k} className="flex gap-2 py-0.5">
+                <span className="text-zinc-500">{k}</span>
+                <span className="ml-auto max-w-[60%] truncate text-zinc-300">{v}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {m.notes.length > 0 && (
+        <div className="text-[11px] text-zinc-500">Notlar: {m.notes.join(" · ")}</div>
+      )}
+    </div>
+  );
+}
+
+const DEMYST_KIND_LABEL: Record<string, string> = {
+  async: "async",
+  iterator: "iterator",
+  lambda: "lambda",
+  localfunc: "local fonk",
+  system: "sistem",
+  normal: "",
+  unknown: "",
+};
+
+const DEMYST_KIND_CLS: Record<string, string> = {
+  async: "border-sky-500/40 bg-sky-500/10 text-sky-300",
+  iterator: "border-sky-500/40 bg-sky-500/10 text-sky-300",
+  lambda: "border-violet-500/40 bg-violet-500/10 text-violet-300",
+  localfunc: "border-violet-500/40 bg-violet-500/10 text-violet-300",
+  system: "border-zinc-700 text-zinc-500",
+  normal: "border-zinc-700 text-zinc-500",
+  unknown: "border-zinc-700 text-zinc-500",
+};
+
+function CrashLogTab({ cl }: { cl: NonNullable<AnalysisResultShape["crashLog"]> }) {
+  const [q, setQ] = useState("");
+  const ql = q.toLowerCase();
+  const exceptions = ql
+    ? cl.exceptions.filter(
+        (e) => e.type.toLowerCase().includes(ql) || e.message.toLowerCase().includes(ql),
+      )
+    : cl.exceptions;
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="Motor" value={cl.engine} />
+        <MiniStat label="Istisna" value={`${cl.exceptionCount}`} />
+        <MiniStat label="Platform" value={cl.platformHints.join(", ") || "-"} />
+        <MiniStat label="Satir" value={cl.exceptions[0]?.firstLine ? `#${cl.exceptions[0].firstLine}` : "-"} />
+      </div>
+      <Input
+        placeholder="Istisna ara..."
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        className="h-8 max-w-xs border-zinc-700 bg-zinc-950 text-xs"
+      />
+      <div className="max-h-[440px] space-y-3 overflow-y-auto pr-1 scrollbar-thin">
+        {exceptions.slice(0, 100).map((e, i) => (
+          <div key={i} className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="border-red-500/40 bg-red-500/10 text-[10px] text-red-300">
+                {e.type || "Exception"}
+              </Badge>
+              {e.count > 1 && (
+                <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-300">
+                  x{e.count}
+                </Badge>
+              )}
+              <span className="text-[10px] text-zinc-500">satir #{e.firstLine}</span>
+            </div>
+            {e.message && (
+              <div className="mt-1.5 break-words text-xs text-zinc-300">{e.message}</div>
+            )}
+            {e.topSourceFrame && (
+              <div className="mt-1 text-[11px] text-sky-300">{e.topSourceFrame}</div>
+            )}
+            {e.frames.length > 0 && (
+              <div className="mt-2 space-y-1 border-t border-zinc-800/60 pt-2">
+                {e.frames.slice(0, 30).map((fr, j) => (
+                  <div key={j} className="flex flex-wrap items-baseline gap-1.5 text-[11px]">
+                    {DEMYST_KIND_LABEL[fr.kind] && (
+                      <Badge variant="outline" className={`px-1 py-0 text-[9px] ${DEMYST_KIND_CLS[fr.kind] ?? ""}`}>
+                        {DEMYST_KIND_LABEL[fr.kind]}
+                      </Badge>
+                    )}
+                    <span className="text-zinc-300">{fr.resolved}</span>
+                  </div>
+                ))}
+                {e.frames.length > 30 && (
+                  <div className="text-[10px] text-zinc-500">+{e.frames.length - 30} frame...</div>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {exceptions.length === 0 && <div className="text-xs text-zinc-500">Eslesme yok</div>}
+      </div>
+      {cl.notes.length > 0 && (
+        <div className="text-[11px] text-zinc-500">Notlar: {cl.notes.join(" · ")}</div>
+      )}
     </div>
   );
 }

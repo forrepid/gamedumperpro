@@ -5,8 +5,11 @@
 // Windows: WinSock2 (ws2_32) | Linux/macOS: POSIX sockets (no extra deps).
 //
 // Routes:
-//   GET  /        -> embedded drag&drop upload page (Turkish)
-//   GET  /health  -> "ok"
+//   GET  /          -> embedded drag&drop upload page (Turkish)
+//   GET  /health    -> "ok"
+//   GET  /dashboard -> ozet kartlari + cikti dosya listesi (roadmap C ilk adim)
+//   GET  /graph     -> callgraph.json'dan gomulu SVG cagri grafigi (A-5)
+//   GET  /out/<yol> -> serve koku cikti dosyasi: Goruntule | Indir (?dl=1)
 //   POST /upload  -> multipart/form-data (field "file") ya da raw octet-stream
 //                    -> StaticAnalyzer -> HTML rapor + TXT/JSON kaydi
 //
@@ -265,12 +268,12 @@ bool SpawnSelfCapture(const std::string& cmdLine, std::string& outLog, DWORD tim
 #endif
 
 void SendResponse(SocketT s, const std::string& status, const std::string& contentType,
-                  const std::string& body) {
-    char head[512];
+                  const std::string& body, const std::string& extraHeaders = "") {
+    char head[1024];
     snprintf(head, sizeof(head),
              "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-             "Connection: close\r\nCache-Control: no-store\r\n\r\n",
-             status.c_str(), contentType.c_str(), body.size());
+             "Connection: close\r\nCache-Control: no-store\r\n%s\r\n",
+             status.c_str(), contentType.c_str(), body.size(), extraHeaders.c_str());
     SendAll(s, head, strlen(head));
     SendAll(s, body.data(), body.size());
 }
@@ -406,6 +409,9 @@ header{border-bottom:1px solid #1f2937;padding:18px 24px;background:#0d1512}
 h1{margin:0;font-size:20px;color:#34d399}
 h1 span{color:#a7f3d0}
 p.sub{margin:6px 0 0;color:#6b7280;font-size:13px}
+nav{margin-top:10px;display:flex;gap:10px}
+nav a{color:#34d399;font-size:12px;text-decoration:none;border:1px solid #1f4037;padding:6px 12px;border-radius:8px}
+nav a:hover{background:#14342a}
 main{flex:1;max-width:960px;width:100%;margin:0 auto;padding:24px 16px;box-sizing:border-box}
 #drop{border:2px dashed #1f4037;border-radius:14px;padding:44px 20px;text-align:center;background:#0d1512;cursor:pointer;transition:border-color .2s}
 #drop.hot{border-color:#34d399;background:#0f2018}
@@ -454,6 +460,7 @@ footer{border-top:1px solid #1f2937;padding:12px 24px;color:#4b5563;font-size:11
 <header>
   <h1>Dumper<span>Pro</span> - Dosya Analizi</h1>
   <p class="sub">exe / dll / sys / apk / so / dex / metadata / vdex / oat yukleyin - PE/ELF/DEX/APK/IL2CPP statik analizi</p>
+  <nav><a href="/dashboard">Panel</a><a href="/graph">Cagri Grafigi</a></nav>
 </header>
 <main>
   <div id="drop">
@@ -698,6 +705,496 @@ window.addEventListener('load',()=>refreshProcs(false));
 </body>
 </html>)HTML";
 
+// ---------------------------------------------------------------------------
+// Panel (roadmap C ilk adim) + Cagri Grafigi (A-5) yardimcilari
+// ---------------------------------------------------------------------------
+constexpr size_t kScanMaxEntries = 4000;                  // klasor taramasi giris tavani
+constexpr u64    kGraphMaxJson   = 128ull * 1024 * 1024;  // callgraph.json okuma tavani
+constexpr u64    kOutFileMax     = 256ull * 1024 * 1024;  // /out servis boyut tavani
+constexpr u64    kResultMaxRead  = 64ull * 1024 * 1024;   // result.json ozet okuma tavani
+
+std::string EscHtml(const std::string& in) {
+    std::string o;
+    HtmlEscape(in, o);
+    return o;
+}
+
+// fs saati -> unix zaman (tasinabilir donusum; clock_cast gerektirmez)
+std::time_t FsTimeToTimeT(fs::file_time_type tp) {
+    namespace ch = std::chrono;
+    const auto d = ch::duration_cast<ch::system_clock::duration>(tp - fs::file_time_type::clock::now());
+    return ch::system_clock::to_time_t(ch::system_clock::now() + d);
+}
+
+std::string TimeIso(std::time_t t) {
+    if (t <= 0) return "-";
+    std::tm tmv;
+#ifdef _WIN32
+    localtime_s(&tmv, &t);
+#else
+    localtime_r(&t, &tmv);
+#endif
+    char buf[32];
+    strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmv);
+    return buf;
+}
+
+// serve koku altini recursive tarar; hata/izin klasorleri sessizce atlanir ve
+// kScanMaxEntries giriisten sonra durur (ilk acilis hizli kalsin).
+struct OutFileInfo {
+    std::string rel;        // koke gore yol ('/' ayracli)
+    fs::path    abs;        // diskteki tam yol
+    u64         size = 0;
+    std::time_t mtime = 0;
+};
+
+std::vector<OutFileInfo> ScanServeRoot(const fs::path& root, const char* onlyName) {
+    std::vector<OutFileInfo> out;
+    std::error_code ec;
+    if (!fs::is_directory(root, ec) || ec) return out;
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    fs::recursive_directory_iterator end;
+    size_t scanned = 0;
+    while (!ec && it != end && scanned < kScanMaxEntries) {
+        const fs::directory_entry de = *it;
+        std::error_code fec;
+        if (de.is_regular_file(fec) && !fec) {
+            const std::string fname = de.path().filename().string();
+            if (!onlyName || fname == onlyName) {
+                OutFileInfo fi;
+                fi.rel = de.path().lexically_relative(root).generic_string();
+                fi.abs = de.path();
+                const u64 sz = de.file_size(fec);
+                if (!fec) fi.size = sz;
+                fi.mtime = FsTimeToTimeT(de.last_write_time(fec));
+                out.push_back(std::move(fi));
+            }
+        }
+        it.increment(ec);
+        scanned++;
+    }
+    std::sort(out.begin(), out.end(), [](const OutFileInfo& a, const OutFileInfo& b) {
+        if (a.mtime != b.mtime) return a.mtime > b.mtime;
+        return a.rel < b.rel;
+    });
+    return out;
+}
+
+// kok altindaki <name> dosyalarinin en yenisini doner (mtime sirali tarama)
+bool FindNewestOut(const fs::path& root, const char* name, OutFileInfo& outFi) {
+    const std::vector<OutFileInfo> hits = ScanServeRoot(root, name);
+    if (hits.empty()) return false;
+    outFi = hits.front();
+    return true;
+}
+
+std::string ReadFileBounded(const fs::path& p, u64 maxBytes, bool* ok) {
+    if (ok) *ok = false;
+    std::error_code ec;
+    const u64 sz = fs::file_size(p, ec);
+    if (ec || sz > maxBytes) return {};
+    std::ifstream in(p, std::ios::binary);
+    if (!in.good()) return {};
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    if (ok) *ok = true;
+    return ss.str();
+}
+
+// <script type="application/json"> icine gomum: JSON'da '<' yalnizca dizge
+// icinde bulunur; \u003c gecerli bir JSON kacidir ve '</script' kapaticisini
+// (string verisi icinde bile) etkisiz hale getirir.
+std::string JsonEmbedSafe(const std::string& js) {
+    std::string out;
+    out.reserve(js.size() + 64);
+    for (char c : js) {
+        if (c == '<') out += "\\u003c";
+        else out += c;
+    }
+    return out;
+}
+
+// URL yolu icin percent-encode (yol ayraci '/' korunur)
+std::string UrlPathEncode(const std::string& in) {
+    static const char* hexd = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(in.size() + 16);
+    for (u8 c : in) {
+        if (isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
+        else { out += '%'; out += hexd[c >> 4]; out += hexd[c & 0xF]; }
+    }
+    return out;
+}
+
+// yalnizca %XX acan yol cozumu ('+' bosa donmez; UrlDecode form kodlamasi icindir)
+std::string PathDecode(const std::string& in) {
+    std::string out;
+    out.reserve(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        if (in[i] == '%' && i + 2 < in.size() && isxdigit((u8)in[i + 1]) && isxdigit((u8)in[i + 2])) {
+            out += (char)((HexNibbleLocal(in[i + 1]) << 4) | HexNibbleLocal(in[i + 2]));
+            i += 2;
+        } else {
+            out += in[i];
+        }
+    }
+    return out;
+}
+
+std::string ContentTypeFor(const std::string& name) {
+    const std::string low = str::Lower(name);
+    if (str::EndsWith(low, ".json")) return "application/json; charset=utf-8";
+    if (str::EndsWith(low, ".txt") || str::EndsWith(low, ".cs") || str::EndsWith(low, ".h") ||
+        str::EndsWith(low, ".hpp") || str::EndsWith(low, ".ini") || str::EndsWith(low, ".log") ||
+        str::EndsWith(low, ".dot") || str::EndsWith(low, ".csv") || str::EndsWith(low, ".md"))
+        return "text/plain; charset=utf-8";
+    return "application/octet-stream";
+}
+
+// result.json'dan minimal alan cekimi (TAM JSON parser DEGIL: "key":value duz
+// sayi/dizge cekimi; ilk eslesme alinir, hatali/eksik alan '-' ile gosterilir)
+struct DashStats {
+    bool        found = false;
+    std::string rel;                 // result.json goreli yolu
+    std::string game, ue, status, mode, detail, module, generated;
+    long        names = -1, objects = -1, functions = -1;
+};
+
+DashStats LoadDashStats(const fs::path& root) {
+    DashStats st;
+    const std::vector<OutFileInfo> hits = ScanServeRoot(root, "result.json");
+    if (hits.empty()) return st;
+    bool ok = false;
+    const std::string js = ReadFileBounded(hits.front().abs, kResultMaxRead, &ok);
+    if (!ok || js.empty()) return st;
+    st.found     = true;
+    st.rel       = hits.front().rel;
+    st.game      = ExtractJsonString(js, "game");
+    st.ue        = ExtractJsonString(js, "ue");
+    st.status    = ExtractJsonString(js, "status");
+    st.mode      = ExtractJsonString(js, "mode");
+    st.detail    = ExtractJsonString(js, "detail");
+    st.module    = ExtractJsonString(js, "name");
+    st.generated = ExtractJsonString(js, "generated");
+    st.names     = ExtractJsonNumber(js, "names");
+    st.objects   = ExtractJsonNumber(js, "objects");
+    st.functions = ExtractJsonNumber(js, "functions");
+    return st;
+}
+
+// ---- Dashboard sayfa kaliplari (govde HandleDashboard icinde birlestirilir) ----
+const char* kDashHead = R"DPAGE(<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DumperPro - Panel</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:ui-monospace,Consolas,monospace;background:#0a0f0d;color:#d4d4d8;min-height:100vh;display:flex;flex-direction:column}
+header{border-bottom:1px solid #1f2937;padding:14px 24px;background:#0d1512}
+h1{margin:0;font-size:18px;color:#34d399}
+h1 span{color:#a7f3d0}
+p.sub{margin:6px 0 0;color:#6b7280;font-size:12px}
+nav{margin-top:8px;display:flex;gap:10px;flex-wrap:wrap}
+nav a{color:#34d399;font-size:12px;text-decoration:none;border:1px solid #1f4037;padding:5px 12px;border-radius:8px}
+nav a:hover{background:#14342a}
+main{flex:1;max-width:1080px;width:100%;margin:0 auto;padding:20px 16px;box-sizing:border-box}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.card{border:1px solid #1f2937;border-radius:10px;background:#0d1512;padding:12px 14px}
+.card .k{font-size:11px;color:#6b7280;margin-bottom:6px}
+.card .v{font-size:14px;color:#a7f3d0;word-break:break-all}
+#src{font-size:11px;color:#6b7280;margin:10px 0 18px}
+#src a{color:#34d399;text-decoration:none}
+h2{font-size:15px;color:#34d399;margin:0 0 4px}
+.fileshead{margin-bottom:10px}
+#fwrap{max-height:60vh;overflow:auto;border:1px solid #1f2937;border-radius:10px;background:#0d1512}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{color:#6b7280;text-align:left;padding:7px 10px;border-bottom:1px solid #1f2937;font-weight:500;position:sticky;top:0;background:#0d1512}
+td{padding:5px 10px;border-bottom:1px solid #141c19;white-space:nowrap}
+td.p{color:#d4d4d8;word-break:break-all;white-space:normal}
+td a{color:#34d399;text-decoration:none;font-size:12px}
+td a:hover{text-decoration:underline}
+footer{border-top:1px solid #1f2937;padding:10px 24px;color:#4b5563;font-size:11px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dumper<span>Pro</span> Panel</h1>
+  <p class="sub">serve cikti klasoru ozeti + dosya listesi (yeniden eskiye sirali; icerikler tiklaninca acilir - tembel yukleme)</p>
+  <nav><a href="/">Yeni Yukleme</a><a href="/graph">Cagri Grafigi</a><a href="/#hexs">Hex Duzenleyici</a></nav>
+</header>
+<main>
+  <section id="cards">
+)DPAGE";
+
+const char* kDashMid = R"DPAGE(  </section>
+  <section class="fileshead">
+    <h2>Cikti Dosyalari</h2>
+    <p class="sub">Goruntule tarayicida acar, Indir dosyayi kaydettirir; callgraph.json satirlari Graf kisayolu tasir</p>
+  </section>
+  <div id="fwrap"><table>
+    <thead><tr><th>Dosya</th><th>Boyut</th><th>Son Degisiklik</th><th>Islem</th></tr></thead>
+    <tbody>
+)DPAGE";
+
+const char* kDashTail = R"DPAGE(    </tbody>
+  </table></div>
+</main>
+<footer>yalnizca yerel analiz - dosyalar serve kokunden servis edilir (/out/&lt;yol&gt;)</footer>
+</body>
+</html>)DPAGE";
+
+// ---- Graph sayfa kaliplari (JSON, <script type="application/json"> arasina gomulur) ----
+const char* kGraphHead = R"GPAGE(<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DumperPro - Cagri Grafigi</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:ui-monospace,Consolas,monospace;background:#0a0f0d;color:#d4d4d8;min-height:100vh;display:flex;flex-direction:column}
+header{border-bottom:1px solid #1f2937;padding:14px 24px;background:#0d1512}
+h1{margin:0;font-size:18px;color:#34d399}
+h1 span{color:#a7f3d0}
+p.sub{margin:6px 0 0;color:#6b7280;font-size:12px;word-break:break-all}
+nav{margin-top:8px;display:flex;gap:10px}
+nav a{color:#34d399;font-size:12px;text-decoration:none;border:1px solid #1f4037;padding:5px 12px;border-radius:8px}
+nav a:hover{background:#14342a}
+#bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 24px;border-bottom:1px solid #1f2937;background:#0d1512}
+#q{background:#0a0f0d;border:1px solid #1f4037;color:#d4d4d8;font-family:inherit;font-size:12px;padding:7px 10px;border-radius:8px;width:280px}
+button{background:#0f2018;border:1px solid #1f4037;color:#34d399;font-family:inherit;font-size:12px;padding:7px 14px;border-radius:8px;cursor:pointer}
+button:hover{background:#14342a}
+#stat{font-size:12px;color:#9ca3af}
+#sel{font-size:12px;color:#a7f3d0}
+#leg{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:#9ca3af;margin-left:auto}
+#leg i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px}
+main{flex:1;overflow:auto;position:relative}
+p.none{color:#6b7280;padding:24px}
+line.ed{stroke:#1b6b4f;stroke-opacity:.30;stroke-width:1}
+line.ed.ktail{stroke:#b45309;stroke-opacity:.45}
+line.ed.kapi{stroke:#1d4ed8;stroke-opacity:.45}
+svg.hl line.ed{stroke-opacity:.04}
+svg.hl line.ed.on{stroke:#4ade80;stroke-opacity:.95;stroke-width:1.8}
+svg.hl g.nd{opacity:.16}
+svg.hl g.nd.on{opacity:1}
+svg.hl g.nd.on circle{stroke:#e5e7eb;stroke-width:1.6}
+text.lbl{font-size:10px;fill:#9ca3af;font-family:ui-monospace,Consolas,monospace;pointer-events:none}
+g.nd{cursor:pointer}
+#tip{position:fixed;pointer-events:none;background:#0d1512;border:1px solid #1f4037;border-radius:8px;padding:8px 12px;font-size:11px;line-height:1.6;color:#d4d4d8;display:none;z-index:9;max-width:440px;box-shadow:0 8px 28px rgba(0,0,0,.55)}
+#tip b{color:#34d399;font-size:12px}
+footer{border-top:1px solid #1f2937;padding:10px 24px;color:#4b5563;font-size:11px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dumper<span>Pro</span> - Cagri Grafigi</h1>
+  <p class="sub">kaynak dosya: %REL%  (halka/kolon yerlesimi; hover tooltip, ada gore arama, tiklayinca dugum vurgusu)</p>
+  <nav><a href="/">Yeni Yukleme</a><a href="/dashboard">Panel</a></nav>
+</header>
+<div id="bar">
+  <input id="q" type="text" placeholder="dugum adina gore ara (orn: FSwitchLevel)">
+  <button id="clr">Temizle</button>
+  <span id="stat"></span>
+  <span id="sel"></span>
+  <div id="leg"></div>
+</div>
+<main id="holder"></main>
+<div id="tip"></div>
+<footer>gomulu SVG + vanilla JS - harici bagimlilik yok (callgraph.json)</footer>
+<script type="application/json" id="cg">
+)GPAGE";
+
+const char* kGraphTail = R"GPAGE(</script>
+<script>
+'use strict';
+var CG=(function(){try{return JSON.parse(document.getElementById('cg').textContent)||{};}catch(e){return {};}})();
+var nodes=Array.isArray(CG.nodes)?CG.nodes:[];
+var edges=Array.isArray(CG.edges)?CG.edges:[];
+var N=nodes.length;
+var KINDCOL={entry:'#fbbf24',export:'#34d399',func:'#60a5fa',plt:'#a78bfa',api:'#f87171',unknown:'#6b7280'};
+var EDGECOL={call:'#22c55e',tail:'#f59e0b',api:'#3b82f6'};
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function deg(i){var n=nodes[i];return n?((n.xrefsIn||0)+(n.callsOut||0)):0;}
+var statEl=document.getElementById('stat');
+var baseStat='Dugum: '+N+'  -  Kenar: '+edges.length+(edges.length>9000?' (ilk 9000 kenar cizildi)':'');
+statEl.textContent=baseStat;
+var holder=document.getElementById('holder');
+if(!N){
+  holder.innerHTML='<p class="none">graf verisi bos (dugum yok)</p>';
+}else{
+  // ---- yerlesim: N<=40 tek halka; 41..600 coklu halka (yuksek derece icerde); fazlasinda kolon ----
+  var W,H;
+  if(N<=600){
+    W=1040;H=1040;var cx=520,cy=520;
+    var order=nodes.map(function(_,i){return i;}).sort(function(a,b){return deg(b)-deg(a);});
+    if(N<=40){
+      for(var k0=0;k0<N;k0++){var a0=2*Math.PI*k0/N-Math.PI/2,p0=nodes[order[k0]];p0._x=cx+420*Math.cos(a0);p0._y=cy+420*Math.sin(a0);}
+    }else{
+      var radii=[],cap=0;
+      for(var r=150;r<=490&&cap<N;r+=40){radii.push(r);cap+=Math.max(10,Math.floor(2*Math.PI*r/28));}
+      var idx=0;
+      for(var ri=0;ri<radii.length&&idx<N;ri++){
+        var rad=radii[ri],c=Math.max(10,Math.floor(2*Math.PI*rad/28)),take=Math.min(c,N-idx);
+        for(var k=0;k<take;k++){
+          var a=2*Math.PI*k/take-Math.PI/2,p=nodes[order[idx++]];
+          p._x=cx+rad*Math.cos(a);p._y=cy+rad*Math.sin(a);
+        }
+      }
+      if(idx<N){var rem=N-idx;for(var k2=0;k2<rem;k2++){var a2=2*Math.PI*k2/rem-Math.PI/2,p2=nodes[order[idx++]];p2._x=cx+505*Math.cos(a2);p2._y=cy+505*Math.sin(a2);}}
+    }
+  }else{
+    var cols=Math.max(12,Math.min(46,Math.ceil(Math.sqrt(N*1.9)))),cw=56,ch=58;
+    W=cols*cw;H=Math.ceil(N/cols)*ch+60;
+    for(var i=0;i<N;i++){var cI=i%cols,rI=Math.floor(i/cols);nodes[i]._x=cI*cw+cw/2;nodes[i]._y=44+rI*ch;}
+  }
+  // ---- inline SVG uretimi ----
+  var S=[];
+  S.push('<svg id="g" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" xmlns="http://www.w3.org/2000/svg">');
+  S.push('<rect x="0" y="0" width="'+W+'" height="'+H+'" fill="#0a0f0d"/>');
+  var ecap=Math.min(edges.length,9000);
+  for(var e=0;e<ecap;e++){
+    var ed=edges[e],fa=nodes[ed.from],tb=nodes[ed.to];
+    if(!fa||!tb||fa._x==null||tb._x==null)continue;
+    var kd=ed.kind||'call';
+    S.push('<line class="ed k'+esc(kd)+'" data-f="'+ed.from+'" data-t="'+ed.to+'" x1="'+fa._x.toFixed(1)+'" y1="'+fa._y.toFixed(1)+'" x2="'+tb._x.toFixed(1)+'" y2="'+tb._y.toFixed(1)+'"/>');
+  }
+  var labAll=N<=80,labHub=N<=250;
+  for(var i2=0;i2<N;i2++){
+    var n=nodes[i2];if(n._x==null)continue;
+    var col=KINDCOL[n.kind]||KINDCOL.func;
+    var rad2=(n.kind==='entry'||n.kind==='export')?7:4.5;
+    S.push('<g class="nd" data-i="'+i2+'"><circle cx="'+n._x.toFixed(1)+'" cy="'+n._y.toFixed(1)+'" r="'+rad2+'" fill="'+col+'"/>');
+    if(labAll||(labHub&&deg(i2)>=4)){
+      var nm=String(n.name||'?');if(nm.length>24)nm=nm.slice(0,23)+'...';
+      S.push('<text class="lbl" x="'+n._x.toFixed(1)+'" y="'+(n._y-9).toFixed(1)+'" text-anchor="middle">'+esc(nm)+'</text>');
+    }
+    S.push('</g>');
+  }
+  S.push('</svg>');
+  holder.innerHTML=S.join('');
+  var svg=document.getElementById('g'),tip=document.getElementById('tip'),selEl=document.getElementById('sel');
+  if(svg){
+    svg.addEventListener('mousemove',function(ev){
+      var t=ev.target&&ev.target.closest?ev.target.closest('g.nd'):null;
+      if(!t){tip.style.display='none';return;}
+      var nn=nodes[+t.getAttribute('data-i')]||{};
+      tip.innerHTML='<b>'+esc(nn.name||'?')+'</b><br>va '+esc(nn.va||'-')+'  -  rva '+esc(nn.rva||'-')+
+        '<br>tur: '+esc(nn.kind||'func')+'  -  bolum: '+esc(nn.section||'-')+'  -  boyut: '+(nn.size||0)+
+        '<br>giden cagri: '+(nn.callsOut||0)+'  -  gelen xref: '+(nn.xrefsIn||0)+'  -  compute: '+(nn.computeHits||0)+
+        '<br>api: '+(nn.apis?nn.apis.length:0)+'  -  dize: '+(nn.strings?nn.strings.length:0);
+      tip.style.display='block';
+      tip.style.left=Math.min(ev.clientX+14,window.innerWidth-460)+'px';
+      tip.style.top=Math.min(ev.clientY+16,window.innerHeight-140)+'px';
+    });
+    svg.addEventListener('mouseleave',function(){tip.style.display='none';});
+    function clearMarks(){
+      svg.classList.remove('hl');
+      var ons=svg.querySelectorAll('.on');
+      for(var i=0;i<ons.length;i++)ons[i].classList.remove('on');
+      selEl.textContent='';
+    }
+    var sel=-1;
+    svg.addEventListener('click',function(ev){
+      var t=ev.target&&ev.target.closest?ev.target.closest('g.nd'):null;
+      if(!t){sel=-1;clearMarks();return;}
+      sel=+t.getAttribute('data-i');
+      clearMarks();
+      var on={};on[sel]=true;
+      var lines=svg.querySelectorAll('line.ed');
+      for(var i=0;i<lines.length;i++){
+        var l=lines[i];
+        if(+l.getAttribute('data-f')===sel||+l.getAttribute('data-t')===sel){
+          l.classList.add('on');on[+l.getAttribute('data-f')]=true;on[+l.getAttribute('data-t')]=true;
+        }
+      }
+      svg.classList.add('hl');
+      var gs=svg.querySelectorAll('g.nd');
+      for(var j=0;j<gs.length;j++)if(on[+gs[j].getAttribute('data-i')])gs[j].classList.add('on');
+      var nn=nodes[sel]||{};
+      selEl.textContent='Secili: '+(nn.name||'?')+'  ('+(nn.va||'-')+')  -  temizlemek icin bosaliga tiklayin';
+    });
+    var q=document.getElementById('q');
+    q.addEventListener('input',function(){
+      sel=-1;clearMarks();
+      var term=q.value.trim().toLowerCase();
+      if(!term){statEl.textContent=baseStat;return;}
+      var hits=0,gs=svg.querySelectorAll('g.nd');
+      for(var i=0;i<gs.length;i++){
+        var nn=nodes[+gs[i].getAttribute('data-i')]||{};
+        if(String(nn.name||'').toLowerCase().indexOf(term)>=0){gs[i].classList.add('on');hits++;}
+      }
+      svg.classList.add('hl');
+      statEl.textContent=hits+' dugum eslesti ("'+term+'")';
+    });
+    document.getElementById('clr').onclick=function(){q.value='';sel=-1;clearMarks();statEl.textContent=baseStat;};
+  }
+}
+(function(){
+  var leg=document.getElementById('leg'),h='';
+  for(var k in KINDCOL)h+='<span><i style="background:'+KINDCOL[k]+'"></i>'+k+'</span>';
+  for(var k2 in EDGECOL)h+='<span><i style="background:'+EDGECOL[k2]+';border-radius:2px"></i>kenar:'+k2+'</span>';
+  leg.innerHTML=h;
+})();
+</script>
+</body>
+</html>)GPAGE";
+
+// graf verisi yok/okunamadi -> 404 DEGIL, aciklayici Turkce sayfa (200)
+const char* kGraphFailTpl = R"GFAIL(<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DumperPro - Cagri Grafigi (veri yok)</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font-family:ui-monospace,Consolas,monospace;background:#0a0f0d;color:#d4d4d8;min-height:100vh;display:flex;flex-direction:column}
+header{border-bottom:1px solid #1f2937;padding:14px 24px;background:#0d1512}
+h1{margin:0;font-size:18px;color:#34d399}
+h1 span{color:#a7f3d0}
+p.sub{margin:6px 0 0;color:#6b7280;font-size:12px}
+nav{margin-top:8px;display:flex;gap:10px}
+nav a{color:#34d399;font-size:12px;text-decoration:none;border:1px solid #1f4037;padding:5px 12px;border-radius:8px}
+nav a:hover{background:#14342a}
+main{flex:1;max-width:860px;width:100%;margin:0 auto;padding:24px 16px;box-sizing:border-box}
+.box{border:1px solid #1f2937;border-radius:10px;background:#0d1512;padding:18px 20px}
+.box h2{margin:0 0 10px;font-size:14px;color:#fbbf24}
+.box p{margin:6px 0;font-size:13px;color:#9ca3af;line-height:1.6}
+pre{background:#0a0f0d;border:1px solid #1f2937;border-radius:8px;padding:12px;font-size:12px;color:#a7f3d0;white-space:pre-wrap;word-break:break-word}
+footer{border-top:1px solid #1f2937;padding:10px 24px;color:#4b5563;font-size:11px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>Dumper<span>Pro</span> - Cagri Grafigi</h1>
+  <p class="sub">cagri grafigi verisi hazir degil</p>
+  <nav><a href="/">Yeni Yukleme</a><a href="/dashboard">Panel</a></nav>
+</header>
+<main>
+  <div class="box">
+    <h2>%REASON%</h2>
+    <p>/graph sayfasi en yeni callgraph.json dosyasini su sirayla arar:</p>
+    <pre>DumperPro_Out/serve/**/callgraph.json   (serve kokune yukleme / canli dump ciktilari)
+DumperPro_Out/**/callgraph.json         (--graph / --flow cikti klasorleri)</pre>
+    <p>Graf verisini uretmek icin:</p>
+    <pre>DumperPro.exe --file oyun.exe --graph           -> callgraph.{json,dot,csv,txt} yazar
+DumperPro.exe --file libil2cpp.so --graph --graph-max 4000</pre>
+    <p>Not: %DETAIL%</p>
+  </div>
+</main>
+<footer>gomulu HTML + vanilla JS - harici bagimlilik yok</footer>
+</body>
+</html>)GFAIL";
+
+std::string GraphFailPage(const std::string& reason, const std::string& detail) {
+    std::string page(kGraphFailTpl);
+    page = str::Replace(page, "%REASON%", EscHtml(reason));
+    page = str::Replace(page, "%DETAIL%", EscHtml(detail));
+    return page;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -871,6 +1368,15 @@ void HttpServer::HandleClient(u64 sock) {
         SendHtml(s, kUploadPage);
     } else if (method == "GET" && path == "/health") {
         SendResponse(s, "200 OK", "text/plain; charset=utf-8", "ok");
+    } else if (method == "GET" && path == "/dashboard") {
+        // panel: ozet kartlari + cikti dosya listesi (roadmap C ilk adim)
+        HandleDashboard((u64)(intptr_t)s);
+    } else if (method == "GET" && path == "/graph") {
+        // cagri grafigi: callgraph.json -> gomulu SVG sayfasi (A-5)
+        HandleGraph((u64)(intptr_t)s);
+    } else if (method == "GET" && str::StartsWith(path, "/out/")) {
+        // serve koku cikti dosyasi: Goruntule (inline) | Indir (?dl=1)
+        HandleOutFile((u64)(intptr_t)s, path.substr(5), query.find("dl=1") != std::string::npos);
     } else if (method == "GET" && path == "/api/processes") {
         // canli proses listesi; ?deep=1 ile UE surum dizesi bellekte dogrulanir
         HandleProcesses((u64)(intptr_t)s, query.find("deep=1") != std::string::npos);
@@ -1028,6 +1534,175 @@ std::string HttpServer::HandleUpload(const std::vector<u8>& body, const std::str
     html += "<header><h1>" + escName + "</h1><a href=\"/\">Yeni yukleme</a></header>";
     html += "<pre>" + escReport + "</pre></body></html>";
     return html;
+}
+
+// ---------------------------------------------------------------------------
+// --- Dashboard (roadmap C ilk adim) ----------------------------------------
+// GET /dashboard - ozet kart sayfasi. result.json'dan minimal JSON taramasiyla
+// oyun/UE/durum/sayim kartlari; altinda serve koku (outDir_) altindaki tum
+// cikti dosyalari mtime'a gore yeniden-eskiye listelenir (boyut + son
+// degisiklik + Goruntule/Indir). Icerik tembel (lazy): dosya govdesi yalnizca
+// /out/<yol> baglantilariyla, tiklaninca acilir; ilk acilis hizli kalir.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleDashboard(u64 sock) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const fs::path root = outDir_;
+    const DashStats st = LoadDashStats(root);
+    const std::vector<OutFileInfo> files = ScanServeRoot(root, nullptr);
+
+    std::string html;
+    html.reserve(16384 + files.size() * 176);
+    html += kDashHead;
+
+    // ---- ozet kartlari (eksik/hatali alan '-') ----
+    auto card = [&html](const char* k, const std::string& v) {
+        html += "<div class=\"card\"><div class=\"k\">";
+        html += k;
+        html += "</div><div class=\"v\">";
+        html += EscHtml(v.empty() ? std::string("-") : v);
+        html += "</div></div>";
+    };
+    card("Hedef / Oyun", st.game);
+    std::string modeVal = st.mode;
+    if (!st.detail.empty()) {
+        std::string d = st.detail;
+        if (d.size() > 44) d = d.substr(0, 44) + "...";
+        modeVal = modeVal.empty() ? d : modeVal + " (" + d + ")";
+    }
+    card("Mod / Hedef", modeVal);
+    card("Motor / UE", st.ue);
+    card("Durum", st.status);
+    card("Fonksiyon", st.functions >= 0 ? std::to_string(st.functions) : std::string("-"));
+    card("Isim / Nesne", (st.names >= 0 ? std::to_string(st.names) : std::string("-")) + " / " +
+                         (st.objects >= 0 ? std::to_string(st.objects) : std::string("-")));
+    card("Modul", st.module);
+
+    // ozet kaynagi + toplam dosya sayisi
+    html += "<p id=\"src\">ozet kaynagi: ";
+    if (st.found) {
+        html += "<a href=\"/out/" + UrlPathEncode(st.rel) + "\">" + EscHtml(st.rel) + "</a>";
+        if (!st.generated.empty()) html += " - uretim: " + EscHtml(st.generated);
+    } else {
+        html += "result.json bulunamadi (canli dump sonrasi dolenir)";
+    }
+    html += " - cikti: " + std::to_string(files.size()) + " dosya</p>";
+
+    // ---- dosya tablosu (mtime yeniden eskiye; boyut + zaman + baglantilar) ----
+    html += kDashMid;
+    if (files.empty()) {
+        html += "    <tr><td class=\"p\" colspan=\"4\">henuz cikti yok - ana sayfadan dosya yukleyin veya canli dump alin</td></tr>\n";
+    } else {
+        for (const OutFileInfo& f : files) {
+            const std::string href = "/out/" + UrlPathEncode(f.rel);
+            const size_t slash = f.rel.find_last_of('/');
+            const std::string base = (slash == std::string::npos) ? f.rel : f.rel.substr(slash + 1);
+            html += "    <tr><td class=\"p\">" + EscHtml(f.rel) + "</td><td>" + HumanSize(f.size) +
+                    "</td><td>" + TimeIso(f.mtime) + "</td><td>";
+            html += "<a href=\"" + href + "\">Goruntule</a> - <a href=\"" + href + "?dl=1\">Indir</a>";
+            if (base == "callgraph.json") html += " - <a href=\"/graph\">Graf</a>";
+            html += "</td></tr>\n";
+        }
+    }
+    html += kDashTail;
+    SendHtml(s, html);
+}
+
+// ---------------------------------------------------------------------------
+// --- Graph Page (A-5) ------------------------------------------------------
+// GET /graph - diskteki en yeni callgraph.json'i okuyup TEK gomulu HTML
+// sayfasi doner: JSON <script type="application/json"> icine gomulur, vanilla
+// JS inline SVG uretir (halka/kolon yerlesimi, hover tooltip, dugum adina gore
+// arama, tiklayinca dugum+kenar vurgusu). Harici CDN/JS YOK.
+// Arama: 1) serve koku (outDir_), 2) kokunun bir ustu (DumperPro_Out) cunku
+// --file X --graph ciktisini serve klasorune DEGIL DumperPro_Out/<zaman>/
+// altina yazar. Veri yoksa 404 yerine aciklayici Turkce sayfa (200) doner.
+// ---------------------------------------------------------------------------
+void HttpServer::HandleGraph(u64 sock) {
+    SocketT s = (SocketT)(intptr_t)sock;
+
+    OutFileInfo fi;
+    bool found = FindNewestOut(outDir_, "callgraph.json", fi);
+    if (!found) {
+        const fs::path parent = outDir_.parent_path();
+        if (!parent.empty() && parent != outDir_) found = FindNewestOut(parent, "callgraph.json", fi);
+    }
+    if (!found) {
+        SendHtml(s, GraphFailPage("callgraph.json bulunamadi",
+                                  "aranan kokler: " + outDir_.string() + " ve " +
+                                  outDir_.parent_path().string()));
+        return;
+    }
+
+    bool ok = false;
+    const std::string js = ReadFileBounded(fi.abs, kGraphMaxJson, &ok);
+    // minimal gecerlilik: nesne ile baslamali ve "nodes" alanini icermeli
+    const size_t first = js.find_first_not_of(" \t\r\n");
+    const bool valid = ok && first != std::string::npos && js[first] == '{' &&
+                       js.find("\"nodes\"") != std::string::npos;
+    if (!valid) {
+        SendHtml(s, GraphFailPage("callgraph.json okunamadi ya da graf verisi degil",
+                                  "dosya: " + fi.abs.string() +
+                                  (ok ? "" : " - okuma basarisiz veya limit asildi (" +
+                                              HumanSize(kGraphMaxJson) + ")")));
+        return;
+    }
+
+    std::string html;
+    std::string head(kGraphHead);
+    head = str::Replace(head, "%REL%", EscHtml(fi.rel));
+    html.reserve(head.size() + js.size() + js.size() / 8 + strlen(kGraphTail) + 512);
+    html += head;
+    html += JsonEmbedSafe(js);
+    html += kGraphTail;
+    SendHtml(s, html);
+}
+
+// ---------------------------------------------------------------------------
+// GET /out/<goreli-yol>[?dl=1] - serve koku altindaki cikti dosyasini servis
+// eder (dashboard Goruntule/Indir baglantilari). Yol guvenligi: '..' bileseni
+// ve bos yol reddedilir; yalnizca outDir_ altindaki duz dosyalar; boyut tavani
+// kOutFileMax (256 MiB).
+// ---------------------------------------------------------------------------
+void HttpServer::HandleOutFile(u64 sock, const std::string& relRaw, bool download) {
+    SocketT s = (SocketT)(intptr_t)sock;
+    const std::string rel = PathDecode(relRaw);
+    if (rel.empty()) {
+        SendResponse(s, "400 Bad Request", "text/plain; charset=utf-8", "bos yol");
+        return;
+    }
+    for (const std::string& part : str::Split(rel, '/')) {
+        if (part == "..") {
+            SendResponse(s, "400 Bad Request", "text/plain; charset=utf-8",
+                         "gecersiz yol: '..' iceren yollar reddedilir");
+            return;
+        }
+    }
+    const fs::path p = outDir_ / fs::path(rel);
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) {
+        SendResponse(s, "404 Not Found", "text/plain; charset=utf-8", "dosya bulunamadi: " + rel);
+        return;
+    }
+    const u64 sz = fs::file_size(p, ec);
+    if (ec || sz > kOutFileMax) {
+        SendResponse(s, "400 Bad Request", "text/plain; charset=utf-8",
+                     "dosya cok buyuk (" + HumanSize(sz) + "); /out limiti " + HumanSize(kOutFileMax));
+        return;
+    }
+    bool ok = false;
+    const std::string data = ReadFileBounded(p, kOutFileMax, &ok);
+    if (!ok) {
+        SendResponse(s, "500 Internal Server Error", "text/plain; charset=utf-8", "dosya okunamadi");
+        return;
+    }
+    std::string extra;
+    if (download) {
+        const size_t slash = rel.find_last_of('/');
+        std::string base = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+        for (char& c : base) if (c == '"' || c == '\\' || c == '\r' || c == '\n') c = '_';
+        extra = "Content-Disposition: attachment; filename=\"" + base + "\"\r\n";
+    }
+    SendResponse(s, "200 OK", ContentTypeFor(rel), data, extra);
 }
 
 // ---------------------------------------------------------------------------

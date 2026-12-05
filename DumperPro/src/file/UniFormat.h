@@ -42,6 +42,33 @@ struct DexInfo {
     std::string version;   // "035".."039"
     u32 stringIdsSize = 0, typeIdsSize = 0, protoIdsSize = 0;
     u32 fieldIdsSize = 0, methodIdsSize = 0, classDefsSize = 0;
+    // A-6 (0.7.0): header offset alanlari (cagri grafigi tablo yuruyusleri;
+    // dex_format.md header_layout: string_ids_off@0x3C, type_ids@0x44,
+    // proto_ids@0x4C, field_ids@0x54, method_ids@0x5C, class_defs@0x64,
+    // data@0x6C)
+    u32 stringIdsOff = 0, typeIdsOff = 0, protoIdsOff = 0;
+    u32 fieldIdsOff = 0, methodIdsOff = 0, classDefsOff = 0;
+    u32 dataOff = 0, dataSize = 0;
+};
+
+// A-6 (0.7.0): method_ids girdisinin cozumu (cagri grafigi dugum/kenar
+// adlandirmasi). cls = "Lcom/foo/Bar;" tip tanimlayicisi, name = metod adi,
+// proto = "(I)V" (parameters type_list + return type). ok = sinif+adi
+// cozuldu (proto cozulemese bile cagri kenari uretilebilir).
+struct DexMethodRef {
+    std::string cls;
+    std::string name;
+    std::string proto;
+    bool ok = false;
+
+    // smali bicimli tam ad: "Lcom/foo/Bar;->baz(I)V"
+    std::string Full() const {
+        std::string s = cls.empty() ? "?" : cls;
+        s += "->";
+        s += name.empty() ? "?" : name;
+        s += proto;
+        return s;
+    }
 };
 
 struct UeVersionHit {
@@ -130,6 +157,15 @@ public:
     // --- yeni: DEX string havuzu (string_data_item + MUTF-8) ---
     static bool ParseDexStrings(const u8* d, size_t sz, DexStrings& out,
                                 size_t sampleCap = 40, size_t scanCap = 4096);
+
+    // --- A-6 (0.7.0): DEX method_ids -> cagri grafigi isimleri --------------
+    // method_ids tablosunu coz: her girdi {classIdx u16, protoIdx u16,
+    // nameIdx u32} -> (sinif tanimlayicisi, metod adi, prototip). cozulemeyen
+    // girdiler ok=false ile doldurulur (sessiz tahmin yok: cagiran hatti
+    // cozulemeyen adlari atlar). Donus: cozulen (ok=true) girdi sayisi.
+    // cap: ust sinir (default 200000 - A-6 method kepeni).
+    static u32 ParseDexMethodIds(const u8* d, size_t sz, const DexInfo& dx,
+                                 std::vector<DexMethodRef>& out, size_t cap = 200000);
 
     // scan a buffer for UE build markers ("++UE4+Release-4.27-0.0", ...)
     static std::vector<UeVersionHit> UeVersionStrings(const u8* d, size_t sz, size_t cap = 16);

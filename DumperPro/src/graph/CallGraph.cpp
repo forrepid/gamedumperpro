@@ -35,6 +35,12 @@ static std::string Hex64(u64 v) {
     return b;
 }
 
+// LE okumalar (A-6 DEX yuruyusu; host-endian bagimsiz)
+static u16 CgRd16(const u8* p) { return (u16)(p[0] | (p[1] << 8)); }
+static u32 CgRd32(const u8* p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
 static std::string JsonEscape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -928,6 +934,7 @@ std::string CallGraph::BuildTxt(const CgGraph& g) {
 std::string CallGraph::BuildJson(const CgGraph& g) {
     std::ostringstream o;
     o << "{\"format\":\"dumperpro-callgraph\",\"version\":1"
+      << ",\"graphKind\":\"" << (g.graphKind.empty() ? "pe-elf" : g.graphKind) << "\""
       << ",\"file\":\"" << JsonEscape(g.file) << "\""
       << ",\"arch\":\"" << JsonEscape(g.arch) << "\""
       << ",\"imageBase\":\"" << Hex64(g.imageBase) << "\""
@@ -1235,6 +1242,582 @@ std::string CallGraph::BuildFlowDot(const std::vector<FlowStep>& steps, const Cg
         prevSeq = s.seq;
     }
     o << "}\n";
+    return o.str();
+}
+
+// ---------------------------------------------------------------------------
+// A-6 (0.7.0): DEX cagri grafigi
+// Kaynak: AOSP dex-format.md bytecode.md (35c: A|G|op BBBB F|E|D|C - method
+// index BBBB = 2. code unit; 45c: A|op BBBB CCCC NNNN - yine unit 1).
+// invoke-kind opkodlari: 0x6e virtual / 0x6f super / 0x70 direct /
+// 0x71 static / 0x72 interface (35c, 3 unit); 0x74..0x78 ranged (45c, 4 unit).
+// ---------------------------------------------------------------------------
+static constexpr u32 kMaxDexMethods = 200000;          // method_ids kepeni (A-6)
+static constexpr u32 kMaxInvokesPerMethod = 65536;     // metod basina invoke kepeni
+static constexpr u32 kMaxDexClasses = 65536;           // class_defs kepeni
+static constexpr u64 kMaxDexCodeScan = 1u << 20;       // code_item insns kepeni (bayt)
+
+// uleb128 (en fazla 5 bayt; bozuk akista false)
+static bool DexUleb(const u8* d, size_t sz, size_t& p, u32& out) {
+    u32 v = 0; int shift = 0;
+    while (p < sz && shift <= 28) {
+        const u8 b = d[p++];
+        v |= (u32)(b & 0x7F) << shift;
+        if (!(b & 0x80)) { out = v; return true; }
+        shift += 7;
+    }
+    return false;
+}
+
+// dalvik komut uzunlugu (16-bit code unit). 0 = cozulemedi (tarama durur:
+// hizalama kaymasi yanlis invoke eslesmesi uretmesin).
+// Tablo: dex-format.md instruction formats (10x/12x/22x/21c/35c/45c/...).
+static u32 DalvikInsnUnits(u8 op) {
+    static const u8 kUnits[256] = {
+        // 0x00-0x0f: nop, move(12x), /from16(22x), /16(32x), move-result(11x)
+        1,1,2,3,1,2,3,1,2,3,1,1,1,1,1,1,
+        // 0x10-0x1f: return*(11x), const/4(11n), const/16, const(31i),
+        //            const/high16, const-wide/16, /32, const-wide(51l), /high16,
+        //            const-string(21c), /jumbo(31c), const-class(21c),
+        //            monitor-*, check-cast(21c)
+        1,1,1,2,3,2,2,3,5,2,2,3,2,1,1,2,
+        // 0x20-0x2f: instance-of(22c), array-length, new-instance(21c),
+        //            new-array(22c), filled-new-array(35c), /range(45c),
+        //            fill-array-data(31t), throw, goto(10t), /16(20t), /32(30t),
+        //            packed/sparse-switch(31t), cmpl..(23x)
+        2,1,2,2,3,4,3,1,1,2,3,3,3,2,2,2,
+        // 0x30-0x3f: cmpg-double/cmp-long (23x), if-*(22t) x6, if-*z(21t) x6,
+        //            0x3e-0x3f unused (0 = tarama durur)
+        2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,0,
+        // 0x40-0x4f: 0x40-0x43 unused (0), aget/aput (23x) 0x44-0x4f
+        0,0,0,0,2,2,2,2,2,2,2,2,2,2,2,2,
+        // 0x50-0x5f: iget/iput (22c)
+        2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+        // 0x60-0x6f: sget/sput (21c) 0x60-0x6d; invoke 0x6e-0x6f (35c)
+        2,2,2,2,2,2,2,2,2,2,2,2,2,2,3,3,
+        // 0x70-0x7f: invoke 0x70-0x72 (35c), 0x73 unused (0),
+        //            invoke-range 0x74-0x78 (45c), 0x79-0x7a unused (0),
+        //            unop (12x) 0x7b-0x7f
+        3,3,3,0,4,4,4,4,4,0,0,1,1,1,1,1,
+        // 0x80-0x8f: unop (12x)
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        // 0x90-0x9f: binop (23x)
+        2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+        // 0xa0-0xaf: binop (23x)
+        2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+        // 0xb0-0xbf: binop/2addr (12x)
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        // 0xc0-0xcf: binop/2addr (12x)
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        // 0xd0-0xdf: binop/lit16 (22s) 0xd0-0xd7, binop/lit8 (22b) 0xd8-0xdf
+        2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+        // 0xe0-0xef: binop/lit8 0xe0-0xe2, reserved 0xe3-0xef (cozulmez -> dur)
+        2,2,2,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        // 0xf0-0xff: reserved (0), invoke-polymorphic (45cc/yalnizca API26+,
+        //            cozulemez -> dur), invoke-custom (cozulmez -> dur)
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    };
+    return kUnits[op];
+}
+
+bool CallGraph::BuildDex(const u8* data, size_t size, size_t maxNodes, CgGraph& out) {
+    const std::string fileKeep = out.file;   // cagiran dosya adini koru
+    out = CgGraph{};
+    out.file = fileKeep;
+    out.graphKind = "dex";
+    if (!data || !size) { out.err = "bos giris"; return false; }
+    if (maxNodes < 16) maxNodes = 16;
+
+    DexInfo dx;
+    if (!UniFormat::ParseDex(data, size, dx) || !dx.valid) {
+        out.err = "DEX header cozulmedi";
+        return false;
+    }
+
+    std::vector<DexMethodRef> mrefs;
+    const u32 resolvedN = UniFormat::ParseDexMethodIds(data, size, dx, mrefs, kMaxDexMethods);
+
+    out.arch = "dalvik";
+    out.format = "DEX v" + dx.version + " (" + std::to_string(dx.classDefsSize) +
+                 " sinif, " + std::to_string(resolvedN) + "/" +
+                 std::to_string(dx.methodIdsSize) + " method)";
+
+    // dugumler: method_ids girdisi. DEX'te VA yoktur -> node.va = method_ids
+    // indeksi (kenar site = insns byte ofseti). Ayni callee baska cagirandan
+    // tekrar gorunurse ayni dugum yeniden kullanilir (isim dedupe).
+    std::unordered_map<u32, u32> methodNode;
+    auto addMethodNode = [&](u32 midx, const std::string& name) -> i32 {
+        auto it = methodNode.find(midx);
+        if (it != methodNode.end()) return (i32)it->second;
+        if (out.nodes.size() >= maxNodes) { out.truncated = true; return -1; }
+        CgNode n;
+        n.va = midx;
+        n.rva = midx;
+        n.size = 0;
+        n.name = name;
+        n.kind = CgNodeKind::Func;
+        n.section = "method_ids";
+        const u32 idx = (u32)out.nodes.size();
+        methodNode[midx] = idx;
+        out.nodes.push_back(std::move(n));
+        return (i32)idx;
+    };
+
+    auto addEdge = [&](u32 from, u32 to, u64 site) {
+        if (out.edges.size() >= kMaxEdges) { out.truncated = true; return; }
+        CgEdge e;
+        e.from = from;
+        e.to = to;
+        e.kind = 0;
+        e.site = site;
+        out.edges.push_back(e);
+        if (from < out.nodes.size()) out.nodes[from].callsOut++;
+        if (to < out.nodes.size()) out.nodes[to].xrefsIn++;
+    };
+
+    // class_defs -> class_data_item -> encoded_method -> code_item yuruyusu
+    const u32 clsN = std::min<u32>(dx.classDefsSize, kMaxDexClasses);
+    for (u32 ci = 0; ci < clsN && out.edges.size() < kMaxEdges; ci++) {
+        const u64 cdOff = dx.classDefsOff + (u64)ci * 32;   // class_def_item (32B)
+        if (!dx.classDefsOff || cdOff + 32 > size) break;
+        const u32 classDataOff = CgRd32(data + cdOff + 24);
+        if (!classDataOff || classDataOff >= size) continue;  // govdesiz sinif
+        size_t p = classDataOff;
+        u32 sfN, ifN, dmN, vmN;
+        if (!DexUleb(data, size, p, sfN) || !DexUleb(data, size, p, ifN) ||
+            !DexUleb(data, size, p, dmN) || !DexUleb(data, size, p, vmN)) continue;
+        // alan listeleri: encoded_field = {fieldIdxDiff uleb, accessFlags uleb}
+        const u64 fieldsTotal = (u64)sfN + ifN;
+        if (fieldsTotal > 65536) continue;
+        bool ok = true;
+        for (u64 k = 0; k < fieldsTotal && ok; k++) {
+            u32 a, b;
+            ok = DexUleb(data, size, p, a) && DexUleb(data, size, p, b);
+        }
+        if (!ok) continue;
+        // encoded_method = {methodIdxDiff uleb, accessFlags uleb, codeOff uleb}
+        const u64 methodsTotal = (u64)dmN + vmN;
+        if (methodsTotal > 65536) continue;
+        u32 methodIdx = 0;
+        for (u64 k = 0; k < methodsTotal && out.edges.size() < kMaxEdges; k++) {
+            u32 diff, access, codeOff;
+            if (!DexUleb(data, size, p, diff) || !DexUleb(data, size, p, access) ||
+                !DexUleb(data, size, p, codeOff)) break;
+            methodIdx += diff;
+            if (!codeOff || codeOff + 16 > size) continue;         // soyut/native
+            if (methodIdx >= mrefs.size() || !mrefs[methodIdx].ok) continue;
+            const i32 callerIdx = addMethodNode(methodIdx, mrefs[methodIdx].Full());
+            if (callerIdx < 0) continue;                            // dugum kepeni
+            // code_item: registers u16, ins u16, outs u16, tries u16,
+            //            debugInfoOff u32, insnsSize u32, insns[]
+            const u32 insnsSize = CgRd32(data + codeOff + 12);
+            if (!insnsSize) continue;
+            const u64 insnsOff = codeOff + 16;
+            const u64 insnsBytes = (u64)insnsSize * 2;
+            if (insnsOff + insnsBytes > size) continue;
+            const u64 maxScan = std::min<u64>(insnsBytes, kMaxDexCodeScan);
+            u32 invokes = 0;
+            size_t u = 0;   // code unit indeksi
+            while (u * 2 + 4 <= maxScan && invokes < kMaxInvokesPerMethod) {
+                const u8 op = (u8)(CgRd16(data + insnsOff + u * 2) & 0xFF);
+                const bool isInvoke = (op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78);
+                if (isInvoke) {
+                    invokes++;
+                    // method index BBBB = unit[u+1] (35c ve 45c ortak)
+                    const u32 calleeIdx = CgRd16(data + insnsOff + u * 2 + 2);
+                    if (calleeIdx < mrefs.size() && mrefs[calleeIdx].ok) {
+                        const i32 callee = addMethodNode(calleeIdx, mrefs[calleeIdx].Full());
+                        if (callee >= 0) addEdge((u32)callerIdx, (u32)callee,
+                                                 insnsOff + (u64)u * 2);
+                    }
+                    u += DalvikInsnUnits(op);
+                    continue;
+                }
+                const u32 len = DalvikInsnUnits(op);
+                if (len == 0) break;   // cozulemeyen op -> hizalama kaymasi
+                u += len;
+            }
+        }
+    }
+
+    if (out.nodes.empty()) {
+        out.err = "DEX'te method/code bulunamadi (class_data okunamadi)";
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// B-4 (0.7.0): minimal x86/x64 uzunluk cozucu (CFG icin; tam disassembler
+// DEGILDIR - TS hattindaki src/lib/analysis/disasm.ts ile ayni komut alt
+// kumesinin uzunluk-yalniz port'u. Kaynak: Intel SDM Vol.2).
+// ---------------------------------------------------------------------------
+struct X86Ctl {
+    u32 len = 0;        // komut uzunlugu (bayt); 0 = cozulemedi
+    u8  kind = 0;       // 0=normal 1=jcc 2=jmp 3=ret/int/HLT (blok ucu)
+    u64 target = 0;     // kind==1/2: dogrudan hedef VA (dolayli ise 0)
+};
+
+// ModRM (+SIB+disp) bayt sayisi
+static bool X86ModrmLen(const u8* d, size_t end, size_t p, bool isX64,
+                        bool addr16, size_t& outLen) {
+    outLen = 1;
+    if (p >= end) return false;
+    const u8 m = d[p];
+    const u8 mod = (m >> 6) & 3;
+    const u8 rm  = m & 7;
+    if (mod == 3) return true;
+    if (mod == 0 && rm == 5) { outLen = 5; return true; }   // disp32 (x64: RIP-goreci)
+    size_t len = 1;
+    if (rm == 4) {
+        len += 1;                                            // SIB
+        if (p + 1 < end && (d[p + 1] & 7) == 5 && mod == 0) len += 4;
+    }
+    if (mod == 1) len += 1;
+    else if (mod == 2) len += (addr16 ? 2 : 4);
+    outLen = len;
+    return true;
+}
+
+static X86Ctl X86Decode(const u8* d, size_t end, size_t p, u64 va, bool isX64) {
+    X86Ctl bad;
+    if (p >= end) return bad;
+    const size_t start = p;
+    bool op66 = false, addr16 = false, rexW = false;
+    for (int guard = 0; guard < 15 && p < end; guard++) {
+        const u8 b = d[p];
+        if (b == 0x66) { op66 = true; p++; continue; }
+        if (b == 0x67) { addr16 = true; p++; continue; }
+        if (b == 0x2E || b == 0x36 || b == 0x3E || b == 0x26 ||
+            b == 0x64 || b == 0x65 || b == 0xF0 || b == 0xF2 || b == 0xF3) { p++; continue; }
+        if (isX64 && b >= 0x40 && b <= 0x4F) { rexW = (b & 8) != 0; p++; continue; }
+        break;
+    }
+    if (p >= end) return bad;
+    const u8 op = d[p++];
+    const size_t afterOp = p;
+    const int w = rexW ? 8 : (op66 ? 2 : 4);
+
+    auto fin = [&](u8 kind = 0, u64 target = 0) -> X86Ctl {
+        X86Ctl r;
+        r.len = (u32)(p - start);
+        r.kind = kind;
+        r.target = target;
+        return r;
+    };
+    auto modrm = [&](bool ok = true) -> bool {
+        if (!ok) return false;
+        size_t ml;
+        if (!X86ModrmLen(d, end, afterOp, isX64, addr16, ml)) return false;
+        p = afterOp + ml;
+        return p <= end;
+    };
+
+    // ---- 0x0F iki bayt ----
+    if (op == 0x0F) {
+        if (p >= end) return bad;
+        const u8 op2 = d[p++];
+        if (op2 == 0x1E && p < end && d[p] == 0xFA) { p++; return fin(); }  // endbr64
+        if (op2 >= 0x80 && op2 <= 0x8F) {                                   // jcc rel32
+            if (p + 4 > end) return bad;
+            i32 rel; memcpy(&rel, d + p, 4); p += 4;
+            const X86Ctl r = fin(1, va + (p - start) + (u64)(i64)rel);
+            return r;
+        }
+        // modrmsiz iki baytlilar (syscall/ud2/rdtsc/cpuid/emms/bswap/rsm/push-pop fs-gs)
+        static const u8 kNoModrm2[] = {0x05, 0x0B, 0x31, 0x77, 0xA2, 0xAA, 0xA0, 0xA1,
+                                       0xA8, 0xA9, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xCD,
+                                       0xCE, 0xCF};
+        for (u8 n : kNoModrm2) if (op2 == n) return fin();
+        if (op2 == 0x38 || op2 == 0x3A) return bad;   // uc baytli uzatmalar
+        if (!modrm()) return bad;                     // kalan 0F uzayi: modrm'li
+        return fin();
+    }
+
+    // ---- ALU blogu (add/or/adc/sbb/and/sub/xor/cmp, 0x00-0x3D) ----
+    if (op <= 0x3D) {
+        const int form = op & 7;
+        if (form == 0 || form == 1) { if (!modrm()) return bad; }                 // op r/m8|r/m,r
+        else if (form == 2 || form == 3) { if (!modrm()) return bad; }            // op r,r/m
+        else if (form == 4) { p += 1; }                                           // AL, imm8
+        else if (form == 5) { p += (op66 ? 2 : 4); }                              // eAX, imm
+        else return bad;                                                          // 6/7 gecersiz
+        return fin();
+    }
+    if (op >= 0x50 && op <= 0x5F) return fin();                                   // push/pop reg
+    if (op == 0x60 || op == 0x61 || op == 0x90 || op == 0x98 || op == 0x99 ||
+        op == 0x9B || (op >= 0x9C && op <= 0x9F) || op == 0xC9 || op == 0xF8 ||
+        op == 0xF9 || op == 0xFC || op == 0xFD) return fin();
+    if (op == 0x68) { p += 4; return p <= end ? fin() : bad; }                    // push imm32
+    if (op == 0x6A) { p += 1; return p <= end ? fin() : bad; }                    // push imm8
+    if (op == 0x69) { if (!modrm()) return bad; p += 4; return p <= end ? fin() : bad; }
+    if (op == 0x6B) { if (!modrm()) return bad; p += 1; return p <= end ? fin() : bad; }
+    if (op >= 0x70 && op <= 0x7F) {                                               // jcc rel8
+        if (p >= end) return bad;
+        const i8 rel = (i8)d[p]; p += 1;
+        return fin(1, va + (p - start) + (u64)(i64)rel);
+    }
+    if (op == 0x80 || op == 0x82) { if (!modrm()) return bad; p += 1; return p <= end ? fin() : bad; }
+    if (op == 0x81) { if (!modrm()) return bad; p += (op66 ? 2 : 4); return p <= end ? fin() : bad; }
+    if (op == 0x83) { if (!modrm()) return bad; p += 1; return p <= end ? fin() : bad; }
+    if (op == 0x84 || op == 0x85 || op == 0x86 || op == 0x87 ||
+        op == 0x8C || op == 0x8E || op == 0x8D || op == 0x8F) { if (!modrm()) return bad; return fin(); }
+    if (op >= 0x88 && op <= 0x8B) { if (!modrm()) return bad; return fin(); }
+    if (op == 0xA0 || op == 0xA1 || op == 0xA2 || op == 0xA3) {                   // moffs
+        p += (op66 ? 2 : 4);
+        return p <= end ? fin() : bad;
+    }
+    if (op == 0xA8) { p += 1; return p <= end ? fin() : bad; }
+    if (op == 0xA9 || op == 0xAB) { p += (op66 ? 2 : 4); return p <= end ? fin() : bad; }
+    if (op == 0xAA) return fin();
+    if (op >= 0xB0 && op <= 0xB7) { p += 1; return p <= end ? fin() : bad; }      // mov r8, imm8
+    if (op >= 0xB8 && op <= 0xBF) {                                               // mov r, imm
+        p += rexW ? 8 : (op66 ? 2 : 4);
+        return p <= end ? fin() : bad;
+    }
+    if (op == 0xC0 || op == 0xC1) { if (!modrm()) return bad; p += 1; return p <= end ? fin() : bad; }
+    if (op == 0xC2) { p += 2; return p <= end ? fin(3) : bad; }                   // ret imm16
+    if (op == 0xC3) return fin(3);                                                // ret
+    if (op == 0xC6) { if (!modrm()) return bad; p += 1; return p <= end ? fin() : bad; }
+    if (op == 0xC7) { if (!modrm()) return bad; p += (op66 ? 2 : 4); return p <= end ? fin() : bad; }
+    if (op == 0xCC || op == 0xF4) return fin(3);                                  // int3/hlt
+    if (op == 0xCD) { p += 1; return p <= end ? fin(3) : bad; }                   // int imm8
+    if (op == 0xD0 || op == 0xD1 || op == 0xD2 || op == 0xD3) { if (!modrm()) return bad; return fin(); }
+    if (op == 0xD4 || op == 0xD5 || op == 0xD6 || op == 0xD7) { p += 1; return p <= end ? fin() : bad; }
+    if (op == 0xE0 || op == 0xE1 || op == 0xE2 || op == 0xE3) {                   // loop*/jcxz (rel8)
+        if (p >= end) return bad;
+        const i8 rel = (i8)d[p]; p += 1;
+        return fin(1, va + (p - start) + (u64)(i64)rel);
+    }
+    if (op == 0xE8) { p += 4; return p <= end ? fin() : bad; }                    // call rel32
+    if (op == 0xE9) {                                                             // jmp rel32
+        if (p + 4 > end) return bad;
+        i32 rel; memcpy(&rel, d + p, 4); p += 4;
+        return fin(2, va + (p - start) + (u64)(i64)rel);
+    }
+    if (op == 0xEA) { p += 6; return p <= end ? fin(2) : bad; }                   // jmp far (x64 gecersiz)
+    if (op == 0xEB) {                                                             // jmp rel8
+        if (p >= end) return bad;
+        const i8 rel = (i8)d[p]; p += 1;
+        return fin(2, va + (p - start) + (u64)(i64)rel);
+    }
+    if (op == 0xF6) {                                                             // grp3 (byte)
+        if (!modrm()) return bad;
+        const u8 reg = (d[afterOp] >> 3) & 7;
+        if (reg <= 1) { p += 1; if (p > end) return bad; }
+        return fin();
+    }
+    if (op == 0xF7) {                                                             // grp3 (w)
+        if (!modrm()) return bad;
+        const u8 reg = (d[afterOp] >> 3) & 7;
+        if (reg <= 1) { p += (op66 ? 2 : 4); if (p > end) return bad; }
+        return fin();
+    }
+    if (op == 0xFE) { if (!modrm()) return bad; return fin(); }
+    if (op == 0xFF) {                                                             // grp5
+        if (!modrm()) return bad;
+        const u8 reg = (d[afterOp] >> 3) & 7;
+        if (reg >= 3 && reg <= 7) {                                               // call/jmp r/m
+            const X86Ctl r = fin(reg == 2 || reg == 3 ? 0 : 2);                   // dolayli hedef bilinmiyor
+            return r;
+        }
+        return fin();
+    }
+    if (op >= 0xC4 && op <= 0xC5) return bad;                                     // les/lds (x64 gecersiz)
+    if (op == 0xD8 || op == 0xD9 || (op >= 0xDA && op <= 0xDF)) { if (!modrm()) return bad; return fin(); }  // FPU
+    if (op == 0xEC || op == 0xED || op == 0xEE) return fin();
+    if (op == 0xE4 || op == 0xE5 || op == 0xE6 || op == 0xE7) {
+        p += (op == 0xE5 || op == 0xE7) ? (op66 ? 2 : 4) : 1;
+        return p <= end ? fin() : bad;
+    }
+    return bad;
+}
+
+// ---------------------------------------------------------------------------
+// B-4: temel blok grafigi (--cfg)
+// ---------------------------------------------------------------------------
+bool CallGraph::BuildCfg(const CgGraph& g, const u8* data, size_t size, CfgGraph& out,
+                         u32 maxBlocksPerFunc, u32 maxBlocksTotal) {
+    out = CfgGraph{};
+    if (!data || !size || g.nodes.empty()) { out.err = "bos giris"; return false; }
+    if (g.graphKind == "dex") { out.err = "--cfg yalnizca PE/ELF girisinde anlamlidir"; return false; }
+    if (maxBlocksPerFunc < 16) maxBlocksPerFunc = 4096;
+    if (maxBlocksTotal < 256) maxBlocksTotal = 65536;
+
+    // AddrMap yeniden kur (Build'deki ile ayni soyutlama)
+    AddrMap am;
+    am.data = data;
+    am.sz = size;
+    PEFile pe;
+    ElfInfo elf;                       // fonksiyon kapsaminda: am.elf isaretcisi icin
+    const bool isPe = pe.Parse(data, size, false);
+    if (isPe) {
+        am.pe = &pe;
+        am.imgBase = pe.ImageBase();
+        am.spanHi = am.imgBase + (pe.SizeOfImage() ? pe.SizeOfImage() : size);
+    } else {
+        if (!UniFormat::ParseElf(data, size, elf) || !elf.valid) {
+            out.err = "desteklenmeyen format (PE x86/x64 veya ELF64 bekleniyor)";
+            return false;
+        }
+        am.elf = &elf;
+        for (const ElfSection& s : elf.sections) {
+            if (s.alloc && s.size) am.spanHi = std::max<u64>(am.spanHi, s.addr + s.size);
+        }
+    }
+
+    out.file = g.file;
+    out.arch = g.arch;
+    out.imageBase = g.imageBase;
+
+    // govde ust siniri: sonraki fonksiyon baslangici (Build ile ayni kepen)
+    std::vector<u64> bodyStarts;
+    for (const CgNode& n : g.nodes) {
+        if (n.kind == CgNodeKind::Api || n.kind == CgNodeKind::Plt) continue;
+        bodyStarts.push_back(n.va);
+    }
+    std::sort(bodyStarts.begin(), bodyStarts.end());
+    auto nextStart = [&bodyStarts](u64 va) -> u64 {
+        auto it = std::upper_bound(bodyStarts.begin(), bodyStarts.end(), va);
+        return it != bodyStarts.end() ? *it : ~0ull;
+    };
+
+    const bool isX64 = isPe ? pe.IsPe32Plus() : true;   // ELF varsayilan: x86-64
+    u32 totalBlocks = 0;
+    for (const CgNode& fn : g.nodes) {
+        if (fn.kind != CgNodeKind::Func && fn.kind != CgNodeKind::Export &&
+            fn.kind != CgNodeKind::Entry && fn.kind != CgNodeKind::Unknown) continue;
+        if (totalBlocks >= maxBlocksTotal) { out.truncatedFuncs++; break; }
+        size_t off, maxLen;
+        if (!am.Off(fn.va, off, maxLen)) continue;
+        size_t len = fn.size ? std::min<size_t>(fn.size, maxLen) : maxLen;
+        const u64 nxt = nextStart(fn.va);
+        if (nxt != ~0ull && nxt > fn.va) len = std::min<size_t>(len, (size_t)(nxt - fn.va));
+        if (len > kMaxBodyScan) len = kMaxBodyScan;
+        const u64 funcVa = fn.va;
+        const u64 funcEnd = funcVa + len;
+
+        CfgFunc cf;
+        cf.va = funcVa;
+        cf.name = fn.name;
+        std::unordered_set<u64> visited;
+        std::vector<u64> worklist;
+        worklist.push_back(funcVa);
+        while (!worklist.empty() && cf.blocks.size() < maxBlocksPerFunc &&
+               totalBlocks < maxBlocksTotal) {
+            const u64 start = worklist.back();
+            worklist.pop_back();
+            if (!visited.insert(start).second) continue;   // dongu korumasi
+
+            CfgBlock blk;
+            blk.start = start;
+            u64 cur = start;
+            bool hasFallthrough = false;
+            while (cur < funcEnd) {
+                size_t coff, cmax;
+                if (!am.Off(cur, coff, cmax)) { blk.truncated = true; break; }
+                const size_t decodeEnd = std::min<size_t>(coff + cmax, size);
+                const X86Ctl ins = X86Decode(data, decodeEnd, coff, cur, isX64);
+                if (ins.len == 0 || cur + ins.len > funcEnd) {
+                    blk.truncated = true;                   // uzunluk cozulmedi/kepen
+                    blk.end = cur;
+                    break;
+                }
+                cur += ins.len;
+                blk.end = cur;
+                if (ins.kind == 1) {                        // jcc: hedef + fallthrough
+                    if (ins.target >= funcVa && ins.target < funcEnd) blk.succs.push_back(ins.target);
+                    if (cur < funcEnd) blk.succs.push_back(cur);
+                    hasFallthrough = cur < funcEnd;
+                    break;
+                }
+                if (ins.kind == 2) {                        // jmp: yalniz hedef
+                    if (ins.target >= funcVa && ins.target < funcEnd) blk.succs.push_back(ins.target);
+                    break;
+                }
+                if (ins.kind == 3) break;                   // ret/int/hlt: yol biter
+            }
+            if (blk.end <= blk.start) blk.end = blk.start;  // bos blok (truncated)
+            cf.blocks.push_back(std::move(blk));
+            totalBlocks++;
+            // hedefler + fallthrough leader -> yigita
+            for (u64 s : cf.blocks.back().succs) {
+                if (s >= funcVa && s < funcEnd && !visited.count(s)) worklist.push_back(s);
+            }
+            if (hasFallthrough && cur < funcEnd && !visited.count(cur)) worklist.push_back(cur);
+        }
+        // dongu adayi: geri giden kenar (hedef < blok baslangici)
+        for (const CfgBlock& b : cf.blocks) {
+            for (u64 s : b.succs) if (s < b.start) cf.backEdges++;
+        }
+        if (cf.blocks.size() >= maxBlocksPerFunc) out.truncatedFuncs++;
+        out.funcs.push_back(std::move(cf));
+    }
+    out.blockCount = totalBlocks;
+    return true;
+}
+
+std::string CallGraph::BuildCfgTxt(const CfgGraph& c) {
+    std::ostringstream o;
+    o << "=== TEMEL BLOK GRAFIGI (--cfg) ===\n";
+    o << "Dosya     : " << c.file << "\n";
+    o << "Arch      : " << c.arch << "\n";
+    o << "Fonksiyon : " << c.funcs.size() << "\n";
+    o << "Blok      : " << c.blockCount << (c.truncatedFuncs ? " (KEPENI: kepen uygulanan fonksiyon var)" : "") << "\n";
+    u32 loopTotal = 0;
+    for (const CfgFunc& f : c.funcs) loopTotal += f.backEdges;
+    o << "Dongu adayi: " << loopTotal << " (geri giden kenar)\n\n";
+    o << "-- Fonksiyon ozetleri (ilk 32) --\n";
+    u32 shown = 0;
+    for (const CfgFunc& f : c.funcs) {
+        if (shown++ >= 32) { o << "  ... (" << (c.funcs.size() - 32) << " fonksiyon daha)\n"; break; }
+        o << "  " << Hex64(f.va) << " " << f.name << " : " << f.blocks.size() << " blok"
+          << (f.backEdges ? (", " + std::to_string(f.backEdges) + " dongu adayi") : "") << "\n";
+        // ilk 4 blogun detayi
+        u32 bs = 0;
+        for (const CfgBlock& b : f.blocks) {
+            if (bs++ >= 4) { o << "      ... (" << (f.blocks.size() - 4) << " blok daha)\n"; break; }
+            o << "      [" << Hex64(b.start) << " .. " << Hex64(b.end) << ")"
+              << " succ=" << b.succs.size() << (b.truncated ? " [kepeni]" : "") << "\n";
+        }
+    }
+    if (!shown) o << "  (blok uretilmedi)\n";
+    o << "\nNot: decoder-free uzunluk cozucu (prefix + opcode + ModRM/SIB/disp/imm);\n"
+         "cozulemeyen komutta tarama durur (blok truncated). Tam disassembly degildir.\n";
+    return o.str();
+}
+
+std::string CallGraph::BuildCfgJson(const CfgGraph& c) {
+    std::ostringstream o;
+    o << "{\"format\":\"dumperpro-cfg\",\"version\":1"
+      << ",\"file\":\"" << JsonEscape(c.file) << "\""
+      << ",\"arch\":\"" << JsonEscape(c.arch) << "\""
+      << ",\"imageBase\":\"" << Hex64(c.imageBase) << "\""
+      << ",\"blockCount\":" << c.blockCount
+      << ",\"truncatedFuncs\":" << c.truncatedFuncs
+      << ",\"functions\":[";
+    for (size_t i = 0; i < c.funcs.size(); i++) {
+        const CfgFunc& f = c.funcs[i];
+        if (i) o << ",";
+        o << "{\"va\":\"" << Hex64(f.va) << "\""
+          << ",\"name\":\"" << JsonEscape(f.name) << "\""
+          << ",\"backEdges\":" << f.backEdges
+          << ",\"blocks\":[";
+        for (size_t j = 0; j < f.blocks.size(); j++) {
+            const CfgBlock& b = f.blocks[j];
+            if (j) o << ",";
+            o << "{\"start\":\"" << Hex64(b.start) << "\""
+              << ",\"end\":\"" << Hex64(b.end) << "\""
+              << ",\"succs\":[";
+            for (size_t k = 0; k < b.succs.size(); k++) {
+                if (k) o << ",";
+                o << "\"" << Hex64(b.succs[k]) << "\"";
+            }
+            o << "],\"truncated\":" << (b.truncated ? "true" : "false") << "}";
+        }
+        o << "]}";
+    }
+    o << "]}";
     return o.str();
 }
 

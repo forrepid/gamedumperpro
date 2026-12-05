@@ -191,6 +191,12 @@ public:
     static std::string BuildUsagesTxt(const Il2Metadata& meta, const Il2BinaryResult& bin);
     // metod adres listesi: Image | Type | Method | RVA | VA | Offset | token
     static std::string BuildMethodAddressesTxt(const Il2Metadata& meta, const Il2BinaryResult& bin);
+
+    // A-8 (0.7.0): VA -> "Namespace.Class:Method" eslemesi (cagri grafigi
+    // dugum adlandirma; RunGraphMode --metadata hatti node.name'i sub_XXX
+    // yerine bununla yazar). Kaynak: methodAddresses + metadata methods/types.
+    static std::unordered_map<u64, std::string> BuildVaNameMap(const Il2Metadata& meta,
+                                                               const Il2BinaryResult& bin);
     // tarama raporu (Turkce): registration/module/eslesme ozeti
     static std::string BuildBinaryReport(const Il2Metadata& meta, const Il2BinaryResult& bin,
                                          const std::string& binName, const std::string& metaName);

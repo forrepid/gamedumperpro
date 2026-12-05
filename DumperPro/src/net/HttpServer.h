@@ -29,6 +29,12 @@
 //     POST /api/hex/patch  -> {"addr":"0x..","bytes":"90 E9","apply":bool}
 //     POST /api/hex/save   -> {"path":"..."} yamali kopya (yalnizca dosya modu)
 //     POST /api/hex/close  -> oturumu kapat
+// - Panel + Cagri Grafigi (A-5 / roadmap C ilk adim):
+//     GET  /dashboard      -> ozet kartlari (result.json minimal tarama) + cikti
+//                             dosya listesi (mtime sirali; Goruntule/Indir)
+//     GET  /graph          -> en yeni callgraph.json'u TEK gomulu HTML sayfasi
+//                             olarak doner (vanilla JS + inline SVG, CDN yok)
+//     GET  /out/<yol>?dl=1 -> serve koku altindaki cikti dosyasini goster/indir
 // - Rapor DumperPro_Out/serve/ altina kaydedilir.
 //
 // Guvenlik notlari:
@@ -60,6 +66,11 @@ private:
                              const std::string& fileName, size_t bodyOffset, size_t bodyLen);
     void HandleProcesses(u64 socket, bool deep);            // GET /api/processes
     void HandleDump(u64 socket, const std::vector<u8>& body); // POST /api/dump
+
+    // ---- Panel + Cagri Grafigi (A-5 / roadmap C ilk adim) ----
+    void HandleDashboard(u64 socket);                  // GET /dashboard
+    void HandleGraph(u64 socket);                      // GET /graph
+    void HandleOutFile(u64 socket, const std::string& rel, bool download); // GET /out/<yol>
 
     // ---- Hex Duzenleyici (roadmap 2.1) ----
     // TEK aktif hex oturumu; tum erisim hexMutex_ ile korunur. Yeni /api/hex/open

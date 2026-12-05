@@ -1298,6 +1298,48 @@ std::string Il2CppBinaryMatch::BuildMethodAddressesTxt(const Il2Metadata& meta, 
     return str::Join(L, "\n") + "\n";
 }
 
+// ---------------------------------------------------------------------------
+// A-8 (0.7.0): VA -> "Namespace.Class:Method" eslemesi (cagri grafigi dugum
+// adlandirma). Kaynak: bin.methodAddresses (methodIndex -> VA) + metadata
+// methods/types. Yalnizca isim cozulebilen girdiler doner; ayni VA'ya iki
+// metod eslesirse ilk yazilan kalir (deterministik: index sirali yuruyus).
+// ---------------------------------------------------------------------------
+std::unordered_map<u64, std::string> Il2CppBinaryMatch::BuildVaNameMap(const Il2Metadata& meta,
+                                                                       const Il2BinaryResult& bin) {
+    std::unordered_map<u64, std::string> out;
+    if (!bin.valid || bin.methodAddresses.empty() || meta.methods.empty()) return out;
+
+    // tip tam adlari (ns.Name)
+    std::vector<std::string> typeFull(meta.types.size());
+    for (size_t i = 0; i < meta.types.size(); i++) {
+        const Il2TypeInfo& t = meta.types[i];
+        typeFull[i] = t.ns.empty() ? t.name : t.ns + "." + t.name;
+    }
+
+    // methodIndex -> tip (TypeOfMethod) cache'i pahali olabilir; sirali yuruyus
+    std::vector<std::pair<u32, const Il2MethodAddress*>> sorted;
+    sorted.reserve(bin.methodAddresses.size());
+    for (const auto& [g, ma] : bin.methodAddresses) {
+        if (!ma.va) continue;                       // govdesiz (abstract/extern)
+        if (g >= meta.methods.size()) continue;
+        sorted.emplace_back(g, &ma);
+    }
+    std::sort(sorted.begin(), sorted.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    for (const auto& [g, ma] : sorted) {
+        const Il2MethodInfo& mi = meta.methods[g];
+        if (mi.name.empty()) continue;
+        const i32 ti = TypeOfMethod(meta, g);
+        std::string full = ti >= 0 && (size_t)ti < typeFull.size() && !typeFull[(size_t)ti].empty()
+                               ? typeFull[(size_t)ti] + ":" + mi.name
+                               : mi.name;
+        if (full.empty()) continue;
+        out.emplace(ma->va, std::move(full));       // ilk yazilan kalir
+    }
+    return out;
+}
+
 std::string Il2CppBinaryMatch::BuildBinaryReport(const Il2Metadata& meta, const Il2BinaryResult& bin,
                                                  const std::string& binName, const std::string& metaName) {
     std::vector<std::string> L;

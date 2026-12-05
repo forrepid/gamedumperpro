@@ -42,6 +42,18 @@ Sinirlar (bilincli kararlar):
 - OAT/VDEX/IL2CPP: v16..31 metadata + 006/010/019/021 vdex + `art\n` oat
   taninir; taninmayan surumlerde rapor uyari verir, sessiz tahmin yapmaz.
 
+### 1.1 --serve gömülü sayfalari: /dashboard + /graph (A-5, roadmap C ilk adim)
+
+Sifir bagimlilik (harici CDN/JS yok, tek HTML + vanilla JS):
+- `GET /dashboard` - özet kartlari (`result.json` minimal taramasi) + serve
+  kökü çiktilari (boyut + mtime + Goruntule/Indir; içerik tembel yüklenir:
+  `GET /out/<yol>`, `?dl=1` indirir, `..` reddedilir).
+- `GET /graph` - en yeni `callgraph.json` tek gömülü HTML sayfasi: JSON
+  `<script type="application/json">` içine gömülür, vanilla JS inline SVG
+  çizer (halka/kolon düzeni, hover tooltip, ada göre arama, tiklayinca
+  dügüm+kenar vurgusu, Türkçe dügüm/kenar sayaci). Veri yoksa 404 yerine
+  açiklayici Türkçe sayfa (200) döner.
+
 ---
 
 ## 2. Web Analyzer (Next.js panel)
