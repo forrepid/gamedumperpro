@@ -96,9 +96,10 @@ function parsePak(buf: Buffer, notes: string[]): PakFileInfo | null {
     entries: [],
   };
 
-  // bEncryptedIndex: magic'ten 1 once (v3+), EncryptionKeyGuid magic'ten 16 once (v9+)
+  // bEncryptedIndex: magic'ten 1 once (v3+; v9+ guid magic'ten 17 once BASLAR
+  // ama enc bayragi yine de magic'e komşu - PakLister.cpp ile ayni duzen)
   if (version >= 9) {
-    pak.encryptedIndex = buf.readUInt8(footerPos - 17) !== 0;
+    pak.encryptedIndex = buf.readUInt8(footerPos - 1) !== 0;
   } else if (version >= 3) {
     pak.encryptedIndex = buf.readUInt8(footerPos - 1) !== 0;
   }

@@ -522,3 +522,121 @@ export function parseCrashLog(buf: Buffer): CrashLogInfo | null {
   };
   return info;
 }
+
+// ---------------------------------------------------------------------------
+// 0.7.0 D-6 faz 2: analiz hatti hata mesajlarini tek satir
+// "ne oldu - neden - ne yapmali" zincirine cevirir (Ben.Demystifier'in
+// "insan-okur istisna" felsefesinin kendi modul hatalarina uyarlanmasi).
+// Rapot sekmesindeki "Kismi parse uyarilari" satirlari bu formatta.
+// ---------------------------------------------------------------------------
+
+export interface DemystifiedError {
+  raw: string;
+  /** ne oldu (kisa) */
+  what: string;
+  /** neden */
+  why?: string;
+  /** ne yapmali */
+  hint?: string;
+}
+
+interface ErrRule {
+  re: RegExp;
+  what: string;
+  why?: string;
+  hint?: string;
+}
+
+/** Kendi modullerimizin urettigi bilinen hata kaliplari (en cok eslesen once). */
+const ERR_RULES: ErrRule[] = [
+  {
+    re: /index sifreli.*anahtar/i,
+    what: "PAK index'i AES ile sifreli",
+    why: "oyun paklayicisi birincil/dizin indexini sifrelemis",
+    hint: "'AES anahtari' alanina 32 baytlik (64 hex) index anahtari girin; anahtar diskte saklanmaz",
+  },
+  {
+    re: /anahtar hatali olabilir/i,
+    what: "Sifreli index dogrulanamadi",
+    why: "girilen anahtar bu pak icin yanlis",
+    hint: "anahtari dogrulayin (EncryptionKeyGuid eslesmesi); ayni oyunun baska pakleri ayni anahtari kullanir",
+  },
+  {
+    re: /Oodle ile sikistirilmis|Oodle.*desteklenmiyor/i,
+    what: "Birincil index Oodle ile sikistirilmis",
+    why: "Oodle codec'i web platformunda bulunmuyor",
+    hint: "zlib paklayicili pak kullanin veya C++ PakLister ciktisini (--pakey) inceleyin",
+  },
+  {
+    re: /dizin indexi.*cozulemedi|dizin indexi kayitlari dogrulanamadi/i,
+    what: "PAK dizin indexi okunamadi",
+    why: "blogu sifreli (anahtar yok) veya layout farki",
+    hint: "anahtarla tekrar deneyin; hata surerse paketi 'repak -v' ile dogrulayin",
+  },
+  {
+    re: /Doku konteyneri tespit edilmedi/i,
+    what: "Doku konteyneri taninamadi",
+    why: "DDS/KTX/KTX2/PVR/ASTC magic'i bulunamadi",
+    hint: "ham GPU verisi ise baslik (header) bilgisi olmadan cozulemez; 'Doku' sekmesinde yine de baslik ozeti gosterilir",
+  },
+  {
+    re: /cozulemedi \(format\/boyut limiti\)|cozulemez \(format/i,
+    what: "Doku cozulemedi",
+    why: "format faz 2 kapsaminda (BC7/BC6H/ASTC) veya boyut limiti asti",
+    hint: "BC1/BC3/BC4/BC5 + ETC1/ETC2 tam desteklenir; 64 MB ustu mip'ler atlanir",
+  },
+  {
+    re: /module image is not a x64 PE/i,
+    what: "Bellek modulu x64 PE degil",
+    why: "Linux hedefte ana modul ELF (PE degil)",
+    hint: "ELF snapshot hattini kullanin (0.6.8 A-2: <adi>_mapped.so + elf_report.txt)",
+  },
+  {
+    re: /PAK index offset\/boyut gecersiz|index offset\/boyut gecersiz/i,
+    what: "PAK index konumu gecersiz",
+    why: "footer'daki IndexOffset/IndexSize dosya sinirlari disinda",
+    hint: "paket bozuk olabilir; kaynak paketi yeniden dogrulayin (hash)",
+  },
+  {
+    re: /PackageFileSummary okunamadi/i,
+    what: "UAsset ozet alani okunamadi",
+    why: "magic 0x9E2A83C1 eslesmedi veya surum alanlari taninmadi",
+    hint: "unversioned asset'ler desteklenmez; .uasset/.umap uzantisini teyit edin",
+  },
+  {
+    re: /UTOC basligi okunamadi/i,
+    what: "UTOC basligi okunamadi",
+    why: "magic 'UTOC' eslesmedi veya v2+ alanlari beklenmedik",
+    hint: ".utoc yukleyin; .ucas yalnizca veri konteyneridir (TOC olmadan chunk maplenemez)",
+  },
+  {
+    re: /footer bulunamadi|footer magic bulunamadi/i,
+    what: "PAK footer bulunamadi",
+    why: "dosyanin son 1 KB'inde 0x5A6F12E1 magic'i yok",
+    hint: "uzantinin .pak oldugunu teyit edin; parcalanmis/kesik dosya olabilir",
+  },
+  {
+    re: /Oyun dosyasi parse hatasi|cozumleme hatasi/i,
+    what: "Parse istisnasi",
+    why: "modul beklenmedik bicim durdurdu (buffer limiti/alan sapmasi)",
+    hint: "dosyayi kucuk bir ornekle tekrar deneyin; sorun kaliciyse loglari bildirin",
+  },
+];
+
+/**
+ * Analiz modullerinin urettigi hata/uyari metnini tek satir
+ * "ne oldu - neden - ne yapmali" zincirine cevirir. Bilinen kaliplar
+ * tablodan; bilinmeyenler "X hatasi: Y" / "Y - Z" bolunmesiyle genel dusus.
+ * never-throw.
+ */
+export function demystifyAnalysisError(raw: string): DemystifiedError {
+  const s = (raw ?? "").trim();
+  if (!s) return { raw: "", what: "(bos uyari)" };
+  for (const r of ERR_RULES) {
+    if (r.re.test(s)) return { raw: s, what: r.what, why: r.why, hint: r.hint };
+  }
+  const colon = s.match(/^([A-Za-z\u00C7\u011E\u0130\u00D6\u015E\u00DC\u00E7\u011F\u0131\u00F6\u015F\u00FC0-9 ._/-]+?) hatas(?:i|\u0131)[:.]\s*(.+)$/u);
+  if (colon) return { raw: s, what: `${colon[1]!.trim()} basarisiz`, why: colon[2]!.trim() };
+  const parts = s.split(/\s+-\s+/);
+  return { raw: s, what: parts[0] ?? s, why: parts[1], hint: parts[2] };
+}

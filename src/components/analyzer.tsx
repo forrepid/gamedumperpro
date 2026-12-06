@@ -31,6 +31,7 @@ import {
   HardDriveUpload,
   Hash,
   Layers,
+  KeyRound,
   Loader2,
   MemoryStick,
   Network,
@@ -67,6 +68,7 @@ import { useToast } from "@/hooks/use-toast";
 import { tokenizeCodeLine, type HighlightState } from "@/lib/highlight";
 import { DATA_TYPE_GROUPS, resolveDataType, type DataType } from "@/lib/analysis/hex";
 import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo, UassetPropNode } from "@/lib/analysis/types";
+import { demystifyAnalysisError } from "@/lib/analysis/crashlog";
 import type { CallGraphData, CallGraphNode, FlowStep } from "@/lib/analysis/callgraph";
 import CodegenTab from "@/components/codegen-tab";
 import SaveEditorTab from "@/components/save-editor-tab";
@@ -1631,10 +1633,20 @@ function ResultPanel({
                 <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-amber-300">
                   <TriangleAlert className="h-3.5 w-3.5" /> Kismi parse uyarilari
                 </p>
-                <ul className="list-inside list-disc text-[11px] text-amber-200/70">
-                  {r.errors.map((e, i) => (
-                    <li key={i}>{e}</li>
-                  ))}
+                <ul className="list-inside list-disc space-y-1 text-[11px] text-amber-200/80">
+                  {/* 0.7.0 D-6 faz 2: "ne oldu - neden - ne yapmali" zinciri */}
+                  {r.errors.map((e, i) => {
+                    const d = demystifyAnalysisError(e);
+                    return (
+                      <li key={i} className="leading-relaxed">
+                        {d.what}
+                        {d.why && <span className="text-amber-200/50"> — {d.why}</span>}
+                        {d.hint && (
+                          <span className="block pl-3 text-[10px] text-emerald-300/70">→ {d.hint}</span>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
@@ -1957,7 +1969,7 @@ function ResultPanel({
           {/* ---------- OYUN DOSYALARI ---------- */}
           {r.gameFiles && (
             <TabsContent value="oyundosyalari" className="mt-4">
-              <GameFilesTab gameFiles={r.gameFiles} />
+              <GameFilesTab gameFiles={r.gameFiles} uploadId={detail.upload.id} />
             </TabsContent>
           )}
 
@@ -3909,7 +3921,7 @@ function HexTab({ uploadId, onRefreshHistory, jump }: { uploadId: string; onRefr
   );
 }
 
-function GameFilesTab({ gameFiles }: { gameFiles: GameFilesInfo }) {
+function GameFilesTab({ gameFiles, uploadId }: { gameFiles: GameFilesInfo; uploadId?: string }) {
   const pak = gameFiles.pak;
   const utoc = gameFiles.utoc;
   const uasset = gameFiles.uasset;
@@ -3998,6 +4010,9 @@ function GameFilesTab({ gameFiles }: { gameFiles: GameFilesInfo }) {
               <p className="mt-1 text-[10px] text-zinc-500">+{pak.entryCount - pak.entries.length} kayit gizlendi</p>
             )}
           </div>
+
+          {/* 0.7.0 D-4: pak v10/v11 derin dizin indexi (FModel/CUE4Parse hizasi) */}
+          {pak.version >= 10 && uploadId && <PakIndexPanel uploadId={uploadId} encrypted={pak.encryptedIndex} />}
         </>
       )}
 
@@ -4152,6 +4167,248 @@ function GameFilesTab({ gameFiles }: { gameFiles: GameFilesInfo }) {
             ))}
           </ul>
         </div>
+      )}
+    </div>
+  );
+}
+
+// 0.7.0 D-4 (FModel/Snooper): pak v10/v11 derin dizin indexi paneli.
+// Kullanicidan gelen AES anahtari yalnizca istek omrunde - diskte/DB'de yok.
+interface PakIndexShape {
+  version: number;
+  indexOffset: number;
+  indexSize: number;
+  encryptedPrimary: boolean;
+  primaryDecrypted: boolean;
+  encryptedPathHash?: boolean;
+  encryptedDirIndex: boolean;
+  dirIndexDecrypted: boolean;
+  encryptionKeyGuid?: string;
+  mountPoint?: string;
+  entryCount?: number;
+  pathHashSeed?: string;
+  fileCount?: number;
+  dirCount?: number;
+  files: { name: string; dir: string; flags: number; deleted: boolean; offset: number; size: number }[];
+  dirs: { name: string; first: number; count: number }[];
+  notes: string[];
+  error?: string;
+}
+
+function PakIndexPanel({ uploadId, encrypted }: { uploadId: string; encrypted: boolean }) {
+  const [info, setInfo] = useState<PakIndexShape | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [key, setKey] = useState("");
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [activeDir, setActiveDir] = useState<string | null>(null);
+  const [fetched, setFetched] = useState(false);
+
+  const fetchIndex = (keyHex?: string) => {
+    setLoading(true);
+    const url = `/api/uploads/${uploadId}/pakindex${keyHex ? `?key=${encodeURIComponent(keyHex)}` : ""}`;
+    fetch(url)
+      .then((res) => res.json())
+      .then((j) => {
+        if (j.ok) setInfo(j.info as PakIndexShape);
+        else setInfo({ ...(info ?? ({} as PakIndexShape)), ...(j.error ? { error: j.error } : {}), files: [], dirs: [] } as PakIndexShape);
+        setFetched(true);
+      })
+      .catch(() => setFetched(true))
+      .finally(() => setLoading(false));
+  };
+
+  const filtered = (info?.files ?? []).filter((f) => {
+    if (activeDir && f.dir !== activeDir) return false;
+    if (q && !f.name.toLowerCase().includes(q.toLowerCase())) return false;
+    return true;
+  });
+
+  // klasor agaci: dir yoluna gore parent/child gruplama
+  const dirTree = (() => {
+    const map = new Map<string, number>();
+    for (const d of info?.dirs ?? []) map.set(d.name, (map.get(d.name) ?? 0) + d.count);
+    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  })();
+
+  return (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <p className="text-xs font-medium text-zinc-300">
+          Derin dizin indexi <span className="text-zinc-500">(v10/v11 - FModel hizasi)</span>
+        </p>
+        {!info && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-emerald-600/50 text-emerald-300 hover:bg-emerald-900/30"
+            onClick={() => fetchIndex(key || undefined)}
+            disabled={loading}
+          >
+            {loading ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <FolderOpen className="mr-1.5 h-3.5 w-3.5" />}
+            Dizini coz
+          </Button>
+        )}
+        {(encrypted || info?.encryptedDirIndex) && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+            onClick={() => setKeyOpen((v) => !v)}
+          >
+            <KeyRound className="mr-1.5 h-3.5 w-3.5" />
+            AES anahtari
+          </Button>
+        )}
+        {info && !info.error && (
+          <a
+            href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(info, null, 2))}`}
+            download={`${uploadId}_pakindex.json`}
+          >
+            <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              JSON indir
+            </Button>
+          </a>
+        )}
+      </div>
+
+      {(keyOpen || (encrypted && fetched && info?.error?.includes("anahtar"))) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Input
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder="64 hex karakter (32 bayt) - or. 3D5A...FF"
+            className="h-8 max-w-md font-mono text-[11px]"
+            spellCheck={false}
+          />
+          <Button
+            size="sm"
+            className="bg-emerald-600 text-zinc-950 hover:bg-emerald-500"
+            disabled={key.replace(/[^0-9a-fA-F]/g, "").length !== 64 || loading}
+            onClick={() => fetchIndex(key)}
+          >
+            {loading ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+            Anahtarla coz
+          </Button>
+          <span className="text-[10px] text-zinc-500">Anahtar yalnizca bu istekte kullanilir, saklanmaz.</span>
+        </div>
+      )}
+
+      {info?.error && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">{info.error}</div>
+      )}
+
+      {info && !info.error && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <MiniStat label="Dosya" value={(info.fileCount ?? 0).toLocaleString("tr-TR")} />
+            <MiniStat label="Klasor" value={(info.dirCount ?? 0).toLocaleString("tr-TR")} />
+            <MiniStat label="Mount" value={info.mountPoint ?? "-"} />
+            <MiniStat
+              label="Index"
+              value={`${hex(info.indexOffset)} · ${formatBytes(info.indexSize)}${info.primaryDecrypted ? " (cozuldu)" : ""}`}
+            />
+          </div>
+          {info.files.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Dosya ara (ad icerir)"
+                  className="h-8 max-w-xs text-[11px]"
+                />
+                {activeDir && (
+                  <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300" onClick={() => setActiveDir(null)}>
+                    Klasor filtresini temizle: {activeDir}
+                  </Button>
+                )}
+              </div>
+              <div className="grid gap-3 lg:grid-cols-[260px_1fr]">
+                {/* klasor agaci */}
+                <div className="max-h-72 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
+                  <p className="sticky top-0 bg-zinc-950/90 px-2 py-1.5 text-[10px] uppercase tracking-wide text-zinc-500">
+                    Klasorler ({info.dirs.length})
+                  </p>
+                  {dirTree.length === 0 && <p className="px-2 py-2 text-[11px] text-zinc-500">Dizin kaydi yok</p>}
+                  <ul className="px-1 pb-1">
+                    {dirTree.map(([dir, count]) => {
+                      const hasChildren = dirTree.some(([d2]) => d2.startsWith(dir) && d2 !== dir);
+                      const indent = (dir.match(/\//g) ?? []).length;
+                      return (
+                        <li key={dir}>
+                          <button
+                            className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] hover:bg-zinc-800/60 ${
+                              activeDir === dir ? "bg-emerald-900/30 text-emerald-300" : "text-zinc-300"
+                            }`}
+                            style={{ paddingLeft: `${8 + indent * 10}px` }}
+                            onClick={() => setActiveDir(activeDir === dir ? null : dir)}
+                            title={dir}
+                          >
+                            {hasChildren ? <ChevronDown className="h-3 w-3 shrink-0 text-zinc-500" /> : <span className="inline-block h-3 w-3" />}
+                            <Folder className="h-3 w-3 shrink-0 text-zinc-500" />
+                            <span className="truncate">{dir || "/"}</span>
+                            <span className="ml-auto shrink-0 text-[10px] text-zinc-500">{count}</span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+                {/* dosya tablosu */}
+                <div className="max-h-72 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
+                  <table className="w-full min-w-[520px] text-left text-xs">
+                    <thead className="sticky top-0 bg-zinc-950/90 text-zinc-500">
+                      <tr>
+                        <Th>Ad</Th>
+                        <Th>Boyut</Th>
+                        <Th>Entry offset</Th>
+                        <Th>Bayraklar</Th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-800/60">
+                      {filtered.map((f, i) => (
+                        <tr key={i} className="text-zinc-300 hover:bg-zinc-800/40">
+                          <Td mono>
+                            <span className="break-all" title={f.name}>
+                              {f.name}
+                              {f.deleted && <Badge className="ml-1.5 bg-red-500/15 text-[9px] text-red-300">silinmis</Badge>}
+                            </span>
+                          </Td>
+                          <Td>{formatBytes(f.size)}</Td>
+                          <Td mono>{hex(f.offset)}</Td>
+                          <Td mono>{f.flags ? `0x${f.flags.toString(16)}` : "-"}</Td>
+                        </tr>
+                      ))}
+                      {filtered.length === 0 && (
+                        <tr>
+                          <Td>—</Td>
+                          <Td>—</Td>
+                          <Td>—</Td>
+                          <Td>—</Td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {(info.fileCount ?? 0) > info.files.length && (
+                <p className="text-[10px] text-zinc-500">+{(info.fileCount ?? 0) - info.files.length} dosya cikti butcesi ile gizlendi (JSON tam liste)</p>
+              )}
+            </>
+          )}
+          {info.notes.length > 0 && (
+            <ul className="list-inside list-disc space-y-0.5 text-[10px] text-zinc-500">
+              {info.notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {!info && fetched && !loading && (
+        <p className="text-[11px] text-zinc-500">Dizin indexi okunamadi (route hatasi).</p>
       )}
     </div>
   );

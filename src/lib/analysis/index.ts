@@ -752,12 +752,11 @@ function attachDecompilation(
 
     const res = disassemble(buf, rel, Math.min(f.size, 32768), f.va, MAX_ASM_LINES, iatMap, (va) => stringsVa.get(va) ?? null, (va) => rdataLabels.get(va) ?? null);
     const lines = res.insns.map((i) => {
-      const target = i.text.match(/^(call|jmp) 0x([0-9A-F]+)/);
-      if (target) {
-        const tVa = parseInt(target[2], 16);
-        const lbl = fnLabels.get(tVa);
+      // 0.7.0 (D-2): yapisal E8/E9-rel gostergesi (regex yerine i.rel)
+      if (i.rel !== undefined) {
+        const lbl = fnLabels.get(i.rel);
         if (lbl) return `${i.va.toString(16).toUpperCase()}  ${i.text}  ; ${lbl}`;
-        return `${i.va.toString(16).toUpperCase()}  ${i.text}  ; sub_${tVa.toString(16).toUpperCase()}`;
+        return `${i.va.toString(16).toUpperCase()}  ${i.text}  ; sub_${i.rel.toString(16).toUpperCase()}`;
       }
       return `${i.va.toString(16).toUpperCase()}  ${i.text}`;
     });

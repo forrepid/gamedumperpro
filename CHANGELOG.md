@@ -1,5 +1,98 @@
 # Değişiklik Günlüğü
 
+
+## [0.7.0] — 2026-12-05
+
+### Eklendi — 6-depo entegrasyonu (web sekmeleri) + C++ graf/serve genislemesi
+
+**Neden:** Kullanici istegi: 6 GitHub deposu (AssetRipper.TextureDecoder,
+zydis, UAssetAPI, FModel/Snooper, EpicManifestParser, Ben.Demystifier)
+"ozellik/fonksiyon/cozucu/cikarici/gosterici" olarak platforma eklenecek
+sekilde incelendi; plan `docs/INTEGRATION-RESEARCH.md`, kayit
+CAPABILITIES 1.34 + 2.4-D.
+
+**Web platformu (sifir-bagimlilik TS; kod kopyalama yok, format davranisi
+referans):**
+
+- **D-1 Doku cozucu (TextureDecoder davranisi):** `texture.ts` — DDS/KTX/
+  KTX2/PVR/ASTC konteyner tani + BC1/BC3/BC4/BC5 + ETC1/ETC2 yazilim cozum
+  (BC7/BC6H/ASTC faz 2) + kendi PNG encoder + `/api/uploads/[id]/texture`
+  (kanal izolasyonu `?ch=r|g|b|a`) + "Doku" sekmesi (PNG indir, durust
+  cozulemez uyarisi).
+- **D-3 UE asset derin okuyucu (UAssetAPI davranisi):** `ueasset.ts` —
+  PackageFileSummary + isim tablosu + import/export tablolari + export
+  basina FPropertyTag yuruyusu (14 property tipi) + JSON disa aktarma +
+  `/api/uploads/[id]/assetdeep` + "Asset Derinligi" gorunumu (yazma yok).
+- **D-5 Magaza manifestolari (EpicManifestParser davranisi):**
+  `storemanifest.ts` — Epic .manifest (legacy 0x44AF44 + modern) + .item/
+  .cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot
+  manifest (yuzeyel) + GOG galaxy JSON + "Magaza Manifestolari" sekmesi.
+- **D-6 Cokme gunlugu (Ben.Demystifier semantigi):** `crashlog.ts` — .NET/
+  Mono stack demystify (async/lambda/localfunc/jenerik/dusuk-degerli frame
+  ayiklama) + Unity player.log / UE fatal/assert / dotnet istisna
+  gruplama + platform ipuclari + "Cokme Gunlugu" sekmesi. **Faz 2:**
+  `demystifyAnalysisError` — analiz hatti hatalarini "ne oldu - neden -
+  ne yapmali" zincirine cevirir; rapor "Kismi parse uyarilari" bu formatta
+  (12 bilinen kalip + genel dusus).
+- **D-4 pak v10/v11 derin dizin indexi (FModel/CUE4Parse hizasi; GPL-3 kod
+  YOK):** `pakindex.ts` + `/api/uploads/[id]/pakindex` + "Pak Dizini"
+  paneli — birincil index onundeki tam FPakEntry + FPakPrimaryIndex
+  alanlari + FPakFullDirectoryIndex (UE sayaci + sayaçsız fallback) +
+  klasor agaci/filtre/arama/JSON indirme; **AES-256-ECB sifreli index
+  cozumleme** (kullanici 64-hex anahtari, istek omru; yanlis anahtar
+  dogrulamayla yakalanir); zlib birincil index; Oodle durust hata.
+  **Duzeltme:** footer `bEncryptedIndex` v9+ okumasi: guid(16B) SONRASI
+  enc bayragi magic'e komşu (PakLister.cpp ile ayni; eski -17 ofseti
+  guid ilk baytini okuyordu — `gamefiles.ts` de duzeltildi).
+- **D-2 faz 1 disasm uzantisi (zydis referansli kapsam):** `disasm.ts` —
+  VEX (C4/C5) cozumu: yaygin AVX mnemonicleri (vmovups/apd/aps/dqa/dqu,
+  vadd/mul/sub/min/div/max/sqrt ps/pd/ss/sd, vshufp/vcmpp* imm8,
+  vpcmpeq*, vucomis, vcvtsi2ss/sd, vcvtts*2si) + bilinmeyen
+  VEX/0F-38/0F-3A icin ModRM-tabanli MINIMUM UZUNLUK cozumu (akis
+  kaymasi onlenir) + POPCNT/LZCNT/TZCNT/AES-NI/MOVBE/PTEST/PCLMULQDQ/
+  PALIGNR/blend* + `AsmInsn.rel` yapisal E8/E9/EB+jcc hedef gostergesi.
+  Duman dogrulamasi: 11 sentetik case PASS (uzunluk + metin + rel).
+
+**C++ motoru (DumperPro):**
+
+- **A-5** `--serve` GET /graph (gomulu JSON + vanilla JS SVG cagri grafigi,
+  arama/tooltip) + /dashboard + /out rotalari — "basit hizli performans
+  GUI" ilk adimi (C maddesi ilk adimi TAMAM).
+- **A-6** DEX cagri grafigi (class_defs->class_data->code_item, invoke-kind
+  35c/45c).
+- **A-7** functions.json UFunction callees (native E8 rel32 + BP EX_*).
+- **A-8** il2cpp VA->"Ns.Class:Method" graph dugum adlandirma.
+- **B-4** `--cfg` temel blok grafigi + dongu ozeti (decoder-free jcc).
+
+### Guncellendi
+
+- CAPABILITIES: yeni 1.34 bolumu; 2.4-D tablosunda D-1..D-6 durumlari
+  (D-2 faz 1, D-4 faz 1+2 tamam; D-6 faz 2 dahil tamam); C maddesi ilk
+  adimi kapatildi; 1.8'e 0.7.0 sekmeleri eklendi.
+- README surum satiri 0.7.0'a cekildi.
+
+## [0.6.9] — 2026-12-04
+
+### Eklendi — PE32 (x86) destegi: PEFile + cagri grafigi + xref (A-3)
+
+**Neden:** Oneri havuzu A-3: eski 32-bit oyun exe'leri/dll'leri `--graph` /
+`--flow` / `--graph-xref` hattina girmede (PEFile 0x10B magic'i reddediyor
+ve graph yalnizca x64 kabul ediyordu).
+
+- **PEFile**: PE32 optional header (magic 0x10B): ImageBase u32 @+28, data
+  dizinleri @+96; `Machine()` (0x014C i386 / 0x8664 x64) + `IsPe32Plus()`;
+  Imports thunk 4 B (ordinal bayragi 0x80000000, IAT slot ftRva + j*4);
+  TLS32 (4-B alanlar + 4-B callback VA'leri).
+- **CallGraph/akis izi x86 dali**: `out.arch="x86"|"x64"`; E8 rel32 taramasi
+  (kodlama iki mimaride ayni); IAT cagrisi `FF 15 <disp32>` mutlak slot;
+  dize referanslari x86 mutlak desenleri (68 push imm32 / A1 / 8D/8B
+  modrm05); akis izi fazlari ayni sema.
+- **Xref x86 dali**: fonksiyon govdesi dize-referans + api ters indeks
+  mutlak slotVA ile.
+- **Dogrulama**: `tests/graph_harness.cpp` 60 -> 98 check (98/98 PASS);
+  sentetik PE32 fixture (graph_test32.dll: .pdata yok -> E8 yolu, FF 15
+  [abs] importlar, push imm32 dize ref'leri); regresyon xref 44/44 PASS.
+
 Format: [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) — semantik sürümleme (MAJOR.MINOR.PATCH).
 
 ## [0.6.8] — 2026-12-04

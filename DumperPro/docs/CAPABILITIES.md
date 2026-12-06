@@ -81,6 +81,12 @@ Web panel (Next.js):
   com.unity3d, il2cpp)
 - Motor/guvenlik taramasi: UE4/UE5/Unity/Godot/Source/CryEngine/Frostbite;
   EAC/BattlEye/Ricochet/VAC/Vanguard; Steam/Denuvo/EOS; VMProtect/Themida/UPX
+- 0.7.0 sekmeleri (6-depo entegrasyonu, bkz. 1.34): "Doku" (DDS/KTX/KTX2/PVR/ASTC
+  cozucu + PNG onizleme + kanal izolasyonu), "Asset Derinligi" (uasset/umap
+  import/export + property agaci), "Magaza Manifestolari" (Epic/Steam/GOG),
+  "Cokme Gunlugu" (.NET demystify) + pak v10/v11 derin dizin indexi
+  (FModel hizasi; AES anahtar girdisi) + rapor "Kismi parse uyarilari"
+  satirlarinin "ne oldu - neden - ne yapmali" zinciri
 - Turkce TXT rapor + games.ini taslagi + JSON indirme; yukleme gecmisi
   (SQLite/Prisma); API: /api/upload, /api/uploads[...], extract, report,
   /api/download
@@ -850,6 +856,71 @@ icerikleri, akis izi giris->kapanis sirasi, x86 xref ters indeks + sorgu hit.
 Regresyonlar: xref 44/44, cdo/bp/fn PASS. Windows x86 PE'leri gercek
 makinede --graph/--flow ile dogrulanabilir (kullanici adimi).
 
+### 1.34 6-depo entegrasyonu (0.7.0): web sekmeleri + C++ graf/serve genislemesi (YENI - TAMAMLANDI)
+
+Roadmap 2.4-D; arastirma dokumani `docs/INTEGRATION-RESEARCH.md` (6 GitHub
+deposunun README/kaynak yapisi incelendi; ilke: kod kopyalama yok, format
+davranisi referans; GPL-3 (Snooper/CUE4Parse) kod vendoring YAPILMAZ).
+
+**Web tarafı (Next.js, sifir-bagimlilik TS):**
+
+- **D-1 Doku cozucu** (`texture.ts` + `/api/uploads/[id]/texture` + "Doku"
+  sekmesi): DDS/KTX/KTX2/PVR/ASTC konteyner tani + BC1/BC3/BC4/BC5 +
+  ETC1/ETC2 yazilim cozum (BC7/BC6H/ASTC faz 2) + kendi PNG encoder (zlib
+  chunk yazici) + kanal izolasyonu (R/G/B/A) + mip secimi.
+- **D-3 UE asset derin okuyucu** (`ueasset.ts` + `/api/uploads/[id]/assetdeep`
+  + "Asset Derinligi" gorunumu): PackageFileSummary + isim tablosu +
+  import/export tablolari + export basina FPropertyTag yuruyusu (Int/Float/
+  Bool/Str/Name/Object/Struct/Array/Set/Map/Enum/Byte/SoftObject/Delegate) +
+  JSON disa aktarma (UAssetAPI davranisi referans; yazma yok).
+- **D-5 Magaza manifestolari** (`storemanifest.ts` + "Magaza" sekmesi): Epic
+  .manifest (legacy magic 0x44AF44 + modern), .item/.cloudappmanifest JSON,
+  BuildManifest.xml, Steam .acf (vdf.ts uzerinden), depot manifest yuzeyel,
+  GOG galaxy JSON.
+- **D-6 Cokme gunlugu** (`crashlog.ts` + "Cokme" sekmesi): .NET/Mono stack
+  demystify (async `d__N.MoveNext`, lambda `b__N`, localfunc `g__Local|N`,
+  backtick jenerikler, dusuk-degerli frame ayiklama; Ben.Demystifier
+  semantigi) + Unity player.log / UE fatal/assert / dotnet istisna gruplama +
+  platform ipuclari.
+- **D-6 faz 2 hata-mesaj-zinciri** (`demystifyAnalysisError`): analiz
+  modullerinin hata/uyari metinlerini "ne oldu - neden - ne yapmali"
+  zincirine cevirir; rapor sekmesi "Kismi parse uyarilari" satirlari bu
+  formatta (12 bilinen kalip + genel dusus).
+- **D-4 pak v10/v11 derin dizin indexi** (`pakindex.ts` +
+  `/api/uploads/[id]/pakindex` + "Pak Dizini" paneli): footer yuruyusu +
+  birincil index onundeki tam FPakEntry (52 B) + FPakPrimaryIndex alanlari
+  (mount/entry/pathhash/dizim offsetleri + encryption bayraklari) +
+  FPakFullDirectoryIndex (dosya + dizin kayitlari, UE sayac + sayaçsız
+  fallback) + klasor agaci/filtre/arama + JSON indirme; **AES-256-ECB sifreli
+  index cozumleme** (kullanici 64-hex anahtari; istek omru, diskte/DB'de
+  yok; yanlis anahtar durumunda dogrulama hatasi); zlib birincil index;
+  Oodle -> durust hata. Ayrıca footer bEncryptedIndex okuma duzeltildi:
+  v9+ guid(16B) SONRASI enc bayragi magic'e komşu (C++ PakLister.cpp ile
+  ayni duzen; eski -17 ofseti guid ilk baytini okuyordu).
+- **D-2 faz 1 disasm uzantisi** (`disasm.ts`, zydis referansli kapsam):
+  VEX (C4/C5) cozumu - yaygin AVX uyeleri mnemonic ile (vmovups/apd/aps +
+  dqa/dqu, vadd/vmul/vsub/vmin/vdiv/vmax/vsqrt/and/or/xor ps/pd/ss/sd,
+  vshufp/vcmpp* imm8, vpcmpeq*, vucomis, vcvtsi2ss/sd, vcvtts*2si),
+  bilinmeyen VEX/0F-38/0F-3A sergilerinde ModRM-tabanli MINIMUM UZUNLUK
+  cozumu (1 bayt kayma yerine tam komut atlama); POPCNT/LZCNT/TZCNT,
+  AES-NI (0F 38 DB-DF), MOVBE, PTEST, PCLMULQDQ, PALIGNR, blend*;
+  `AsmInsn.rel` yapisal E8/E9/EB+jcc goreli hedef gostergesi (index.ts
+  annotation'i regex yerine bu alan kullanir).
+
+**C++ tarafı (DumperPro motoru, b522d59'da kaydedildi):**
+
+- A-5: `--serve` GET /graph (gomulu JSON + vanilla JS SVG cagri grafigi:
+  arama/tooltip) + /dashboard + /out rotalari (HexTool deseni; "basit hizli
+  performans GUI" ilk adimi - C maddesi kapsaminda).
+- A-6: DEX cagri grafigi (BuildDex: class_defs -> class_data -> code_item
+  yuruyusu; invoke-kind 35c/45c; sentetik DEX dogrulamasi).
+- A-7: functions.json UFunction callees (RF_Function markali native govde
+  E8 rel32 + BP EX_* sinif duzeyi; games.ini class.scriptoff opt-in).
+- A-8: il2cpp VA->"Ns.Class:Method" adlandirma (CodeRegistration metod
+  pointerlari; yalnizca sub_/loc_ adlari degisir).
+- B-4: `--cfg` temel blok grafigi (cfg.json + dongu ozeti; decoder-free
+  jcc uzunluk cozucu; graph_test.dll dogrulamasi).
+
 ---
 
 ## 2. YAPILACAKLAR (yol haritasi)
@@ -989,18 +1060,17 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk |
 | B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | **TAMAMLANDI 0.7.0-web** (src/lib/analysis/ueasset.ts: import/export tablolari + property agaci + JSON; C++ UniFormat tarafindan bagimsiz) |
 
-**C - Kullanici istegiyle yapilacaklar listesine alindi (ACIK MADDE):**
+**C - Kullanici istegiyle yapilacaklar listesine alindi:**
 
-- [ ] **Basit hizli performans GUI versiyonu** (kullanici notu: "programimizin
-      basit hizli performans gui veriyonu"). Not/kapsam onerisi: tek pencere;
-      hicbir web stack'e bagli olmayan hafif arayuz; adaylar (a) --serve gomulu
-      sayfalari genislet (sifir bagimlilik, mevcut HttpServer uzerinden) -
-      ONERILEN ILK ADIM; (b) TUI (terminal tabanli, ncurses benzeri) -
-      en hizli dusuk-bellek secenek; (c) yerel Win32/qt penceresi - en agir.
-      Performans ilkeleri: lazy yukleme, index'li arama, ciktilari diskten
-      yeniden okumadan onbellek, ilk acilista < 2 sn. Detayli kapsam bu
-      madde islenirken cikarilacak. Ilk adim olarak --serve dashboard + graf
-      sayfasi (A-5) bu tur islenecek (bkz. 1.34-A5).
+- [x] **Basit hizli performans GUI versiyonu** (kullanici notu: "programimizin
+      basit hizli performans gui veriyonu"). ONERILEN ILK ADIM islendi:
+      --serve gomulu sayfalari (sifir bagimlilik, mevcut HttpServer uzerinden)
+      - **TAMAMLANDI 0.7.0** (A-5: GET /graph gomulu SVG cagri grafigi +
+      /dashboard + /out rotalari; bkz. 1.34-A5). Kalan secenekler uzun vade:
+      (b) TUI (terminal tabanli, ncurses benzeri) - en hizli dusuk-bellek;
+      (c) yerel Win32/qt penceresi - en agir. Performans ilkeleri: lazy
+      yukleme, index'li arama, ciktilari diskten yeniden okumadan onbellek,
+      ilk acilista < 2 sn.
 
 **D - Kullanici istegi: 6 depo entegrasyon arastirmasi (0.7.0; detay:
    docs/INTEGRATION-RESEARCH.md):**
@@ -1008,11 +1078,11 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | # | Depo | Lisans | Plan | Durum |
 |---|---|---|---|---|
 | D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC3/BC4/BC5 + ETC1/ETC2 RGB/RGBA) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0** |
-| D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | ACIK MADDE |
+| D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1** (bkz. 1.34: VEX cozum + minimum uzunluk + rel gostergesi; faz 2 C++ vendoring ileri vade) |
 | D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0** |
-| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + (ileri) WebGL mesh | ACIK MADDE |
+| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2** (bkz. 1.34: v10/v11 derin dizin indexi + klasor agaci + AES-256-ECB anahtar cozumleme + enc-bayragi ofset duzeltmesi; faz 3 WebGL mesh / faz 4 utoc->ueasset ileri vade) |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
-| D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (hata-mesaj-zinciri kismi: faz 2) |
+| D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |
 
 ### 2.5 Onay bekleyen arastirma notlari
 

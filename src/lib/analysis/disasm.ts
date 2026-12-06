@@ -8,9 +8,13 @@
 //     tek bayt atlanir (kayma etkisi sinirli tutulur).
 //
 // ONEMLI NOTLAR (ONEMLI NOTLAR - bu modul icin):
-//   1) Bu bir TAM disassembler DEGILDIR: AVX-512/VMX/SHA/ AES gibi nadir
-//      aileler bilinmeyen olarak isaretlenir. Amaç statik decompile-öncesi
-//      okunabilirlik; dogrulama canli modda yapilir.
+//   1) Bu bir TAM disassembler DEGILDIR: AVX-512 (EVEX)/VMX/SHA gibi nadir
+//      aileler bilinmeyen olarak isaretlenir. 0.7.0 (D-2 faz 1, zydis referansi):
+//      yaygin AVX komutlari (VEX C4/C5: vmovups/xorps/addps vb.) cozulur;
+//      bilinmeyen VEX/0F-38/0F-3A sergileri icin ModRM-tabanli MINIMUM UZUNLUK
+//      cozumu yapilir (1 bayt kayma yerine tam komut atlama - akis kaymasi
+//      onlenir). SSE4/SSSE3/AES-NI (0F 38/3A) yaygin uye cozulur.
+//      Amaç statik decompile-öncesi okunabilirlik; dogrulama canli modda yapilir.
 //   2) Pseudo-C ciktisi TAHMINIDIR ("yaklasik"): register deger akisi tam
 //      takip edilmez; yalnizca son bilinen kaynak (imm/string/IAT/vftable)
 //      ile arguman ipuclari uretilir. Gercek decompiler (IDA/Hex-Rays)
@@ -25,6 +29,7 @@ export interface AsmInsn {
   va: number; // hedef VA (imageBase + rva)
   size: number;
   text: string;
+  rel?: number; // 0.7.0: E8/E9/EB + jcc goreli hedef VA ("E8/E9-rel gostergesi")
 }
 
 const R64 = [
@@ -46,6 +51,62 @@ const SETCC = ["seto", "setno", "setb", "setae", "sete", "setne", "setbe", "seta
 const GRP1 = ["add", "or", "adc", "sbb", "and", "sub", "xor", "cmp"];
 const GRP2 = ["rol", "ror", "rcl", "rcr", "shl", "shr", "shl", "sar"];
 const GRP3 = ["test", "test", "not", "neg", "mul", "imul", "div", "idiv"];
+
+// ---------------------------------------------------------------------------
+// 0.7.0 (D-2 faz 1, zydis referansli kapsam):
+// vektor aritmetigi + uc-bayt opcode (0F 38 / 0F 3A) + VEX (AVX) tablolari.
+// Indeks sirasi: [on-ek yok, 66, F3, F2].
+// ---------------------------------------------------------------------------
+
+const SSE_FP: Record<number, [string, string, string | null, string | null]> = {
+  0x51: ["sqrtps", "sqrtpd", "sqrtss", "sqrtsd"],
+  0x54: ["andps", "andpd", null, null],
+  0x55: ["andnps", "andnpd", null, null],
+  0x56: ["orps", "orpd", null, null],
+  0x57: ["xorps", "xorpd", null, null],
+  0x58: ["addps", "addpd", "addss", "addsd"],
+  0x59: ["mulps", "mulpd", "mulss", "mulsd"],
+  0x5c: ["subps", "subpd", "subss", "subsd"],
+  0x5d: ["minps", "minpd", "minss", "minsd"],
+  0x5e: ["divps", "divpd", "divss", "divsd"],
+  0x5f: ["maxps", "maxpd", "maxss", "maxsd"],
+};
+
+/** 0F 38 escapeleri: yaygin SSE4/SSSE3/AES-NI uyeleri (ModRM tabanli). */
+const MAP_0F38: Record<number, { name: string; store?: boolean }> = {
+  0x00: { name: "pshufb" },
+  0x17: { name: "ptest" },
+  0x28: { name: "pmuldq" },
+  0x29: { name: "pcmpeqq" },
+  0x37: { name: "pcmpgtq" },
+  0xdb: { name: "aesimc" },
+  0xdc: { name: "aesenc" },
+  0xdd: { name: "aesenclast" },
+  0xde: { name: "aesdec" },
+  0xdf: { name: "aesdeclast" },
+  0xf0: { name: "movbe(load)" },
+  0xf1: { name: "movbe(store)", store: true },
+};
+
+/** 0F 3A escapeleri: ModRM + imm8 sonlu uyeler. */
+const MAP_0F3A: Record<number, string> = {
+  0x0d: "blendpd",
+  0x0e: "pblendw",
+  0x0f: "palignr",
+  0x14: "blendps",
+  0x15: "blendpd",
+  0x44: "pclmulqdq",
+};
+
+/** VEX (AVX) map1 yukleme/depolama: vmovups/a(p) + dqa/dqu. */
+const VEX_MOV: Record<number, [string, string, string | null, string | null]> = {
+  0x10: ["vmovups", "vmovupd", "vmovss", "vmovsd"],
+  0x11: ["vmovups(store)", "vmovupd(store)", "vmovss(store)", "vmovsd(store)"],
+  0x28: ["vmovaps", "vmovapd", null, null],
+  0x29: ["vmovaps(store)", "vmovapd(store)", null, null],
+  0x6f: ["vmovdqa?", "vmovdqa", "vmovdqu", null],
+  0x7f: ["vmovdqa?(store)", "vmovdqa(store)", "vmovdqu(store)", null],
+};
 
 interface Rex {
   present: boolean;
@@ -103,7 +164,14 @@ function immSigned(v: number): number {
   return v | 0;
 }
 
-/** ModRM + SIB + disp cozumu. start: modrm baytinin offseti. */
+/**
+ * VEX (AVX) ModRM cozumunde vektor isimleri icin opsiyonel isim uretici.
+ * idx zaten VEX.R/B/X bitini icerir; l -> ymm/xmm secimi.
+ */
+type VecNameFn = (idx: number) => string;
+
+/** ModRM + SIB + disp cozumu. start: modrm baytinin offseti. vecName verilirse
+ *  reg/reg yollari vektor isimleriyle yazilir (VEX satiri icin). */
 function decodeModrm(
   buf: Buffer,
   start: number,
@@ -111,6 +179,7 @@ function decodeModrm(
   width: number,
   rex: Rex,
   vaOf: (off: number) => number,
+  vecName?: VecNameFn,
 ): { reg: RegOperand; rm: Operand; size: number } {
   const modrmByte = buf[start];
   const mod = (modrmByte >> 6) & 3;
@@ -118,10 +187,18 @@ function decodeModrm(
   const rmIdx = (modrmByte & 7) + (rex.b ? 8 : 0);
   let p = start + 1;
 
-  const reg: RegOperand = { kind: "reg", reg: regName(regIdx, width, rex), width };
+  const reg: RegOperand = vecName
+    ? { kind: "reg", reg: vecName(regIdx), width: 16 }
+    : { kind: "reg", reg: regName(regIdx, width, rex), width };
 
   if (mod === 3) {
-    return { reg, rm: { kind: "reg", reg: regName(rmIdx, width, rex), width }, size: 1 };
+    return {
+      reg,
+      rm: vecName
+        ? { kind: "reg", reg: vecName(rmIdx), width: 16 }
+        : { kind: "reg", reg: regName(rmIdx, width, rex), width },
+      size: 1,
+    };
   }
 
   let mem: MemOperand = { kind: "mem", disp: 0 };
@@ -181,6 +258,184 @@ function decodeModrm(
   }
 
   return { reg, rm: mem, size: p - start };
+}
+
+/**
+ * 0.7.0 (D-2): yalnizca uzunluk cozumu - ModRM + SIB + disp bayt sayisi.
+ * Bilinmeyen 0F-38/0F-3A/VEX sergilerinde akis kaymasini onler: 1 bayt
+ * atlamak yerine komutun tam uzunlugunu atlariz.
+ */
+function modrmLen(buf: Buffer, p: number, end: number): number {
+  if (p >= end) return 0;
+  const modrmByte = buf[p];
+  const mod = (modrmByte >> 6) & 3;
+  if (mod === 3) return 1;
+  if (mod === 0 && (modrmByte & 7) === 5) return 5; // RIP-goreli disp32
+  let len = 1;
+  if ((modrmByte & 7) === 4) {
+    if (p + 1 >= end) return len;
+    const sib = buf[p + 1];
+    len += 1; // SIB
+    if ((sib & 7) === 5 && mod === 0) return len + 4; // [disp32 + index*scale]
+  }
+  if (mod === 1) len += 1;
+  else if (mod === 2) len += 4;
+  return len;
+}
+
+/**
+ * 0.7.0 (D-2): VEX (AVX) cozumu - yaygin komutlar mnemonic ile, bilinmeyenler
+ * ModRM-tabanli minimum uzunlukla atlanir (akis kaymasi onlenir).
+ * p0: C4/C5'ten sonraki bayt. Kaynak: Intel SDM Vol.2A Ch.2 (VEX encoding).
+ */
+function decodeVex(
+  buf: Buffer,
+  start: number,
+  p0: number,
+  end: number,
+  va: number,
+  vaOf: (off: number) => number,
+): Decoded {
+  const skipTo = (n: number): Decoded => ({
+    va,
+    size: Math.max(1, Math.min(n, end - start)),
+    mnem: "db",
+    ops: [{ kind: "imm", value: buf[start], size: 1 }],
+    width: 0,
+    ok: false,
+  });
+  let p = p0;
+  let m = 1; // map: 1 = 0F, 2 = 0F 38, 3 = 0F 3A
+  let w = false;
+  let l = false;
+  let pp = 0; // 0 = yok, 1 = 66, 2 = F3, 3 = F2
+  let vvvv = 15;
+  const rexv: Rex = { present: false, w: false, r: false, x: false, b: false };
+
+  if (buf[start] === 0xc5) {
+    if (p >= end) return skipTo(1);
+    const b1 = buf[p];
+    p += 1;
+    rexv.r = ((b1 >> 7) & 1) === 1;
+    vvvv = (~b1 >> 3) & 15;
+    l = ((b1 >> 2) & 1) === 1;
+    pp = b1 & 3;
+  } else {
+    if (p + 2 > end) return skipTo(3);
+    const b1 = buf[p];
+    const b2 = buf[p + 1];
+    p += 2;
+    rexv.r = ((b1 >> 7) & 1) === 1;
+    rexv.x = ((b1 >> 6) & 1) === 1;
+    rexv.b = ((b1 >> 5) & 1) === 1;
+    m = b1 & 31;
+    w = ((b2 >> 7) & 1) === 1;
+    vvvv = (~b2 >> 3) & 15;
+    l = ((b2 >> 2) & 1) === 1;
+    pp = b2 & 3;
+    if (m === 0 || m > 3) return skipTo(3); // gecersiz m-mmmm (#UD)
+  }
+
+  if (p >= end) return skipTo(p - start);
+  const opc = buf[p];
+  p += 1;
+
+  const vecName: VecNameFn = (idx) => `${l ? "ymm" : "xmm"}${idx & 15}`;
+  const vreg: Operand = { kind: "reg", reg: vecName(vvvv), width: 16 };
+  const regFieldVec = () => vecName(((buf[p] >> 3) & 7) + (rexv.r ? 8 : 0));
+  const rmFieldVec = () => vecName((buf[p] & 7) + (rexv.b ? 8 : 0));
+  const immOp = (size: number): Operand => ({ kind: "imm", value: buf[p], size });
+  const known = (mnem: string, ops: Operand[], total: number): Decoded => ({
+    va,
+    size: total,
+    mnem,
+    ops,
+    width: 16,
+    ok: true,
+  });
+  const unknown = (total: number): Decoded => ({
+    va,
+    size: total,
+    mnem: "db",
+    ops: [{ kind: "imm", value: opc, size: 1 }],
+    width: 0,
+    ok: false,
+  });
+
+  // --- map 2 (0F 38 esdegeri) / map 3 (0F 3A esdegeri) ---
+  if (m !== 1) {
+    const mlen = modrmLen(buf, p, end);
+    const total = p - start + mlen + (m === 3 ? 1 : 0); // 0F3A cogunlukla imm8 sonlu
+    if (m === 2 && opc === 0x17) {
+      const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+      return known("vptest", [mm.reg, mm.rm], p - start + mm.size);
+    }
+    return unknown(total);
+  }
+
+  // --- map 1 (0F esdegeri): yaygin AVX uyeleri ---
+  const mov = VEX_MOV[opc];
+  if (mov) {
+    const mnem = mov[pp] ?? mov[0];
+    if (mnem) {
+      const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+      const ops = mnem.endsWith("(store)") ? [mm.rm, mm.reg] : [mm.reg, mm.rm];
+      return known(mnem, ops, p - start + mm.size);
+    }
+    return unknown(p - start + modrmLen(buf, p, end));
+  }
+  const fp = SSE_FP[opc];
+  if (fp) {
+    const mnem = "v" + (fp[pp] ?? fp[0]);
+    const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+    return known(mnem, [mm.reg, vreg, mm.rm], p - start + mm.size);
+  }
+  if (opc === 0x70) {
+    // VSHUFPS / VSHUFPD (66)
+    const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+    p += mm.size;
+    if (p >= end) return unknown(p - start);
+    p += 1;
+    return known(pp === 1 ? "vshufpd" : "vshufps", [mm.reg, vreg, mm.rm, immOp(1)], p - start);
+  }
+  if (opc === 0xc2) {
+    // VCMPPS/PD/SS/SD (imm8)
+    const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+    p += mm.size;
+    if (p >= end) return unknown(p - start);
+    p += 1;
+    const base = pp === 1 ? "vcmppd" : pp === 2 ? "vcmpss" : pp === 3 ? "vcmpsd" : "vcmpps";
+    return known(base, [mm.reg, vreg, mm.rm, immOp(1)], p - start);
+  }
+  if (opc >= 0x74 && opc <= 0x76 && pp === 1) {
+    // VPCMPEQB/W/D (dest, vreg, rm)
+    const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+    const names: Record<number, string> = { 0x74: "vpcmpeqb", 0x75: "vpcmpeqw", 0x76: "vpcmpeqd" };
+    return known(names[opc] ?? "vpcmp", [mm.reg, vreg, mm.rm], p - start + mm.size);
+  }
+  if (opc === 0x2e || opc === 0x2f) {
+    const mm = decodeModrm(buf, p, end, 16, rexv, vaOf, vecName);
+    const base = pp === 1 ? "ucomisd" : "ucomiss";
+    return known(opc === 0x2e ? base : base === "ucomisd" ? "comisd" : "comiss", [mm.reg, mm.rm], p - start + mm.size);
+  }
+  if (opc === 0x2a && (pp === 2 || pp === 3)) {
+    // VCVTSI2SS/SD: dest vektor (reg alan), kaynak GPR (rm) - karisik adlandirma
+    const mm = decodeModrm(buf, p, end, w ? 8 : 4, rexv, vaOf);
+    const dest = { kind: "reg" as const, reg: regFieldVec(), width: 16 };
+    return known(pp === 2 ? "vcvtsi2ss" : "vcvtsi2sd", [dest, vreg, mm.rm], p - start + mm.size);
+  }
+  if ((opc === 0x2c || opc === 0x2d) && (pp === 2 || pp === 3)) {
+    // VCVTTSS2SI/VCVTSS2SI: dest GPR (reg alan), kaynak vektor (rm, mod=3)
+    const mm = decodeModrm(buf, p, end, w ? 8 : 4, rexv, vaOf);
+    const isRegRm = (buf[p] >> 6) === 3;
+    const src = isRegRm ? ({ kind: "reg" as const, reg: rmFieldVec(), width: 16 } as Operand) : mm.rm;
+    const tt = opc === 0x2c ? "t" : "";
+    const name = "cvt" + tt + (pp === 2 ? "ss" : "sd") + "2si";
+    return known("v" + name, [mm.reg, src], p - start + mm.size);
+  }
+
+  // --- bilinmeyen map1: ModRM-tabanli minimum uzunluk ---
+  return unknown(p - start + modrmLen(buf, p, end));
 }
 
 function opText(o: Operand): string {
@@ -248,6 +503,11 @@ function decodeAt(buf: Buffer, start: number, end: number, vaOf: (off: number) =
   const main = buf[p];
   p++;
 
+  // --- 0.7.0 (D-2): VEX (AVX) on eki - C4 3-bayt / C5 2-bayt ---
+  if (main === 0xc4 || main === 0xc5) {
+    return decodeVex(buf, start, p, end, va, vaOf);
+  }
+
   // --- iki baytli (0x0F) ---
   if (main === 0x0f) {
     if (p >= end) return bad(2);
@@ -264,6 +524,11 @@ function decodeAt(buf: Buffer, start: number, end: number, vaOf: (off: number) =
     }
     if (op2 === 0xa2) return fin("cpuid", [], w);
     if (op2 === 0x77) return fin("emms", [], w);
+    if (op2 === 0xb8) {
+      // POPCNT (F3 on ekiyle ayni) - 0.7.0: modern kodda yaygin
+      const m = decodeModrm(buf, p, end, w, rex, vaOf);
+      return fin("popcnt", [m.reg, m.rm], w, p - start + m.size);
+    }
     if (op2 >= 0x80 && op2 <= 0x8f) {
       if (p + 4 > end) return bad(2);
       const rel = buf.readInt32LE(p);
@@ -292,10 +557,58 @@ function decodeAt(buf: Buffer, start: number, end: number, vaOf: (off: number) =
     }
     if (op2 === 0xbc || op2 === 0xbd) {
       const m = decodeModrm(buf, p, end, w, rex, vaOf);
-      return fin(op2 === 0xbc ? "bsf" : "bsr", [m.reg, m.rm], w, p - start + m.size);
+      // F3 on eki (repPrefix=2): LZCNT/TZCNT (BMI); F2 veya yok: BSF/BSR
+      const mn = repPrefix === 2 ? (op2 === 0xbc ? "lzcnt" : "tzcnt") : op2 === 0xbc ? "bsf" : "bsr";
+      return fin(mn, [m.reg, m.rm], w, p - start + m.size);
+    }
+    if (op2 === 0x38 || op2 === 0x3a) {
+      // 0.7.0 (D-2): uc-baytli opcode kacisi (SSE4/SSSE3/AES-NI + bilinmeyen).
+      // Yaygin uye cozulur; bilinmeyenlerde ModRM-tabanli minimum uzunluk
+      // cozumu ile tam komut atlanir (1 bayt kayma yerine).
+      if (p >= end) return bad(2);
+      const op3 = buf[p];
+      p += 1;
+      if (op2 === 0x38) {
+        const m = decodeModrm(buf, p, end, 16, rex, vaOf);
+        p += m.size;
+        const mn = MAP_0F38[op3];
+        if (mn) {
+          const ops = mn.store ? [m.rm, m.reg] : [m.reg, m.rm];
+          return fin(mn.name, ops, 16, p - start);
+        }
+        return { va, size: p - start, mnem: "db", ops: [{ kind: "imm", value: op3, size: 1 }], width: 0, ok: false };
+      }
+      // 0F 3A: cogunlukla ModRM + imm8 (palignr/pclmulqdq/blend*)
+      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
+      p += m.size;
+      if (p >= end) return bad(3);
+      const imm = buf[p];
+      p += 1;
+      const mn3 = MAP_0F3A[op3];
+      if (mn3) {
+        return fin(mn3, [m.reg, m.rm, { kind: "imm", value: imm, size: 1 }], 16, p - start);
+      }
+      return { va, size: p - start, mnem: "db", ops: [{ kind: "imm", value: op3, size: 1 }], width: 0, ok: false };
+    }
+    // 0.7.0 (D-2): tablo-tabanli vektor aritmetigi (sqrt/and/or/xor/add/mul/
+    // sub/min/div/max + varyantlari)
+    const fp = SSE_FP[op2];
+    if (fp) {
+      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
+      const idx = repPrefix === 2 ? 2 : repPrefix === 1 ? 3 : op66 ? 1 : 0;
+      const mnem = fp[idx] ?? fp[0];
+      return fin(mnem, [m.reg, m.rm], 16, p - start + m.size);
     }
     if (op2 >= 0xc8 && op2 <= 0xcf) {
       return fin("bswap", [{ kind: "reg", reg: regName(op2 - 0xc8, w, rex), width: w }], w);
+    }
+    if (op2 === 0x2a) {
+      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
+      return fin(repPrefix === 1 ? "cvtsi2sd" : "cvtsi2ss", [m.reg, m.rm], 16, p - start + m.size);
+    }
+    if (op2 === 0x2c) {
+      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
+      return fin(repPrefix === 1 ? "cvttsd2si" : "cvttss2si", [m.reg, m.rm], 16, p - start + m.size);
     }
     if (op2 === 0x10 || op2 === 0x11) {
       const m = decodeModrm(buf, p, end, 16, rex, vaOf);
@@ -306,23 +619,6 @@ function decodeAt(buf: Buffer, start: number, end: number, vaOf: (off: number) =
     if (op2 === 0x28 || op2 === 0x29) {
       const m = decodeModrm(buf, p, end, 16, rex, vaOf);
       return fin(op66 ? (op2 === 0x28 ? "movapd" : "movapd(store)") : (op2 === 0x28 ? "movaps" : "movaps(store)"), [m.reg, m.rm], 16, p - start + m.size);
-    }
-    if (op2 === 0x2a) {
-      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
-      return fin(repPrefix === 1 ? "cvtsi2sd" : "cvtsi2ss", [m.reg, m.rm], 16, p - start + m.size);
-    }
-    if (op2 === 0x2c) {
-      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
-      return fin(repPrefix === 1 ? "cvttsd2si" : "cvttss2si", [m.reg, m.rm], 16, p - start + m.size);
-    }
-    if (op2 === 0x57 || op2 === 0x58) {
-      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
-      const mn = repPrefix === 1 ? (op2 === 0x57 ? "xorpd" : "addsd") : repPrefix === 2 ? (op2 === 0x57 ? "xorps" : "addss") : (op2 === 0x57 ? "xorps" : "addps");
-      return fin(mn, [m.reg, m.rm], 16, p - start + m.size);
-    }
-    if (op2 === 0x2e || op2 === 0x2f) {
-      const m = decodeModrm(buf, p, end, 16, rex, vaOf);
-      return fin(repPrefix === 1 ? "ucomisd" : "ucomiss", [m.reg, m.rm], 16, p - start + m.size);
     }
     if (op2 === 0x12 || op2 === 0x13) {
       const m = decodeModrm(buf, p, end, 16, rex, vaOf);
@@ -624,6 +920,15 @@ export interface DisasmResult {
   unknownBytes: number;
 }
 
+/** E8/E9/EB + jcc: goreli hedef VA ("E8/E9-rel gostergesi", 0.7.0). */
+function relTargetOf(d: Decoded): number | undefined {
+  if (d.mnem === "call" || d.mnem === "jmp" || d.mnem.startsWith("j")) {
+    const o = d.ops[0];
+    if (o && o.kind === "imm") return o.value;
+  }
+  return undefined;
+}
+
 /** [fileOff, fileOff+len) araligini cozer. */
 export function disassemble(
   buf: Buffer,
@@ -643,10 +948,16 @@ export function disassemble(
 
   while (p < end && insns.length < maxInsns) {
     const d = decodeAt(buf, p, end, vaOf);
+    const badText = `db 0x${buf[p].toString(16).padStart(2, "0").toUpperCase()}`;
     insns.push({
       va: vaOf(p),
       size: d.size,
-      text: d.ok ? insnText(d, iatMap, stringAt, rdataLabel) : `db 0x${buf[p].toString(16).padStart(2, "0").toUpperCase()}`,
+      text: d.ok
+        ? insnText(d, iatMap, stringAt, rdataLabel)
+        : d.size > 1
+          ? `${badText}  ; ${d.size} bayt atlandi (cozulemeyen sergi, min. uzunluk)`
+          : badText,
+      rel: d.ok ? relTargetOf(d) : undefined,
     });
     if (!d.ok) unknown++;
     p += Math.max(1, d.size);

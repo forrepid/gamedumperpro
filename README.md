@@ -2,7 +2,7 @@
 
 İkili dosya / bellek / oyun dosyası analiz platformu: **C++ motoru** (CLI + gömülü web sunucu) ve **Next.js 16 web arayüzü**. Dumper-7, Il2CppDumper, UnrealCEDumper ve MemProcFS'ten esinlenmiştir; Unreal (UE4/UE5) ve Unity (IL2CPP) oyunlarının analizini, SDK üretimini, bellek incelemesini ve save düzenlemeyi tek yerde toplar.
 
-> Sürüm: **0.3.0** — değişiklikler için [CHANGELOG.md](CHANGELOG.md)
+> Sürüm: **0.7.0** — değişiklikler için [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -13,7 +13,7 @@
 | Özellik | Açıklama |
 |---|---|
 | **Yükleme & analiz** | Tek dosya veya klasör ağacı; arka planda **paralel worker kuyruğu** ile analiz, canlı ilerleme |
-| **15 sekmeli inceleyici** | Genel / Bölümler / Hex / Motor & Güvenlik / İmza Adayları / Debug / Fonksiyonlar / Structlar / Enumlar / IL2CPP / SDK / Dizeler / Çıkarıcılar / Rapor |
+| **20+ sekmeli inceleyici** | Genel / Bölümler / Hex / Motor & Güvenlik / İmza Adayları / Debug / Fonksiyonlar / Structlar / Enumlar / IL2CPP / SDK / Dizeler / Çıkarıcılar / Rapor / Graf / Doku (DDS/KTX/ASTC çözücü + PNG önizleme) / Asset Derinliği (uasset property ağacı) / Mağaza Manifestoları (Epic/Steam/GOG) / Çökme Günlüğü (.NET demystify) / Oyun Dosyaları (pak v10/v11 derin dizin + AES anahtar) / Save Editor / Bellek |
 | **Kod Üretici** | Çıkarılan fonksiyon/struct/enum/dizeleri **8 dilde** (C++, C#, Python, Rust, TS, Java, Lua, JSON) gösterir; her öğe için RVA/VA/offset/boyut + **AOB desen** üretir (Dumper-7 stili `[Address]` attribute) |
 | **Semantik açıklama** | Veriyi otomatik okuyup açıklar: kategori (karakter/sağlık, silah, para, konum, fizik, görsel...), güven skoru, ne yapıp nereye yazdığı + opsiyonel AI derinleştirme |
 | **Save Editor** | Unreal `.sav` (GVAS) ve Steam `.vdf` dosyalarını **canlı düzenleyip kaydetme**; **AES-256-ECB/CBC şifreli save** anahtar girdisiyle açılır |
