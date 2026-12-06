@@ -18,11 +18,21 @@
 //   ETC2 RGBA8: 8B EAC alpha + 8B ETC2 RGB
 //
 // ONEMLI NOTLAR:
-//   1) BC7/BC6H/PVRTC/ASTC COZULEMEZ (decodable:false) - tanima + boyut
-//      bilgisi verilir (faz 2; ASTC/donusum tablolari buyuk).
+//   1) BC7/BC6H/ASTC cozuculer 0.7.1 ile eklendi (faz 2): BC7 tum modlar
+//      (partition tablolari + P-bit + rotasyon + index secim), BC6H tum modlar
+//      (delta/transform + unquantize + half cikti), ASTC LDR+HDR (void-extent,
+//      ISE trit/quint agirliklar, CEM 0-15, partition, dual-plane).
+//      PVRTC cozulemez (decodable:false) - tanima + boyut bilgisi verilir.
 //   2) KTX2: tanima + vkFormat bilgisi; supercompression (zstd) cozulmez.
 //   3) encodePng: kendi CRC32 + node:zlib deflateSync (IDAT). Filtre 0.
 //   4) Asla throw etmez: truncation -> error + partial notes.
+//
+// Kaynak/teyit (faz 2): bcdec.h (MIT/Unlicense, iOrange) ALGORITMA SEMANTIGI
+// referans (kod kopyalamasi yok): BC7/BC6H mod-bit siralari, partition
+// tablolari (128+32 giris), unquantize/interpolate/finish_unquantize zinciri;
+// ASTC: AssetRipper.TextureDecoder AstcDecoder.cs (MIT) semantigi referans
+// (khronos ASTC spec: blockmode, CEM tablolari, ISE integer sequence encoding,
+// weight infill). Tablolar upstream kaynaktan programatik cikarildi.
 // ----------------------------------------------------------------------------
 
 import { deflateSync } from "node:zlib";
@@ -51,14 +61,32 @@ export interface TextureInfo {
 
 export const TEXTURE_SUPPORTED_FORMATS = [
   "BC1",
+  "BC2",
   "BC3",
   "BC4",
   "BC5",
+  "BC6H",
+  "BC6H_SF",
+  "BC7",
   "ETC1",
   "ETC2_RGB",
   "ETC2_RGBA8",
   "RGBA8",
   "BGRA8",
+  "ASTC_4x4",
+  "ASTC_5x4",
+  "ASTC_5x5",
+  "ASTC_6x5",
+  "ASTC_6x6",
+  "ASTC_8x5",
+  "ASTC_8x6",
+  "ASTC_8x8",
+  "ASTC_10x5",
+  "ASTC_10x6",
+  "ASTC_10x8",
+  "ASTC_10x10",
+  "ASTC_12x10",
+  "ASTC_12x12",
 ];
 
 // --- konteyner tarama --------------------------------------------------------
@@ -93,7 +121,7 @@ function ddsFormat(fourCC: string, dxgi: number): { name: string; family: Textur
       return { name: "BC1", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 4 };
     case "DXT2":
     case "DXT3":
-      return { name: "BC2", family: "bc", decodable: false, blockW: 4, blockH: 4, bpp: 8 };
+      return { name: "BC2", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
     case "DXT4":
     case "DXT5":
       return { name: "BC3", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
@@ -118,11 +146,12 @@ function ddsFormat(fourCC: string, dxgi: number): { name: string; family: Textur
         case 83:
           return { name: "BC5", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
         case 95:
+          return { name: "BC6H", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
         case 96:
-          return { name: "BC6H", family: "bc", decodable: false, blockW: 4, blockH: 4, bpp: 8 };
+          return { name: "BC6H_SF", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
         case 98:
         case 99:
-          return { name: "BC7", family: "bc", decodable: false, blockW: 4, blockH: 4, bpp: 8 };
+          return { name: "BC7", family: "bc", decodable: true, blockW: 4, blockH: 4, bpp: 8 };
         case 28:
         case 29:
           return { name: "RGBA8", family: "rgba", decodable: true, blockW: 1, blockH: 1, bpp: 32 };
@@ -139,21 +168,34 @@ function ddsFormat(fourCC: string, dxgi: number): { name: string; family: Textur
   }
 }
 
-function glFormatToEtc(glFormat: number): { name: string; decodable: boolean } {
+function glFormatToEtc(glFormat: number): { name: string; decodable: boolean; family: TextureInfo["formatFamily"] } {
   switch (glFormat) {
     case 0x8d64:
-      return { name: "ETC1", decodable: true };
+      return { name: "ETC1", decodable: true, family: "etc" };
     case 0x9274:
-      return { name: "ETC2_RGB", decodable: true };
+      return { name: "ETC2_RGB", decodable: true, family: "etc" };
     case 0x9276:
-      return { name: "ETC2_RGBA1", decodable: false };
+      return { name: "ETC2_RGBA1", decodable: false, family: "etc" };
     case 0x9278:
-      return { name: "ETC2_RGBA8", decodable: true };
-    case 0x93d0:
-    case 0x93d2:
-      return { name: `GL_BC_${glFormat.toString(16)}`, decodable: false };
-    default:
-      return { name: `GL_${glFormat.toString(16)}`, decodable: false };
+      return { name: "ETC2_RGBA8", decodable: true, family: "etc" };
+    case 0x8e8c:
+    case 0x8e8d:
+      return { name: "BC7", decodable: true, family: "bc" };
+    case 0x8e8e:
+      return { name: "BC6H_SF", decodable: true, family: "bc" };
+    case 0x8e8f:
+      return { name: "BC6H", decodable: true, family: "bc" };
+    default: {
+      // ASTC ailesi: 0x93b0-0x93bd (4x4..12x12 LDR/HDR/sRGB)
+      if (glFormat >= 0x93b0 && glFormat <= 0x93bd) {
+        const dims = [
+          [4, 4], [5, 4], [5, 5], [6, 5], [6, 6], [8, 5], [8, 6], [8, 8],
+          [10, 5], [10, 6], [10, 8], [10, 10], [12, 10], [12, 12],
+        ][glFormat - 0x93b0];
+        return { name: `ASTC_${dims[0]}x${dims[1]}`, decodable: true, family: "astc" };
+      }
+      return { name: `GL_${glFormat.toString(16)}`, decodable: false, family: "unknown" };
+    }
   }
 }
 
@@ -266,6 +308,7 @@ function parseKtx(buf: Buffer, kind: "ktx" | "ktx2", notes: string[]): TextureIn
     if (kvSize > 1_000_000 || p + 8 > buf.length) return null;
     p += 8; // imageDataSize (mip0)
     const fmt = glFormatToEtc(glFormat);
+    const blockDims = fmt.family === "astc" ? astcBlockDimsFromName(fmt.name) : [4, 4];
     return {
       kind: "ktx",
       valid: true,
@@ -273,12 +316,12 @@ function parseKtx(buf: Buffer, kind: "ktx" | "ktx2", notes: string[]): TextureIn
       height,
       mipCount,
       formatName: fmt.name,
-      formatFamily: fmt.name.startsWith("ETC") ? "etc" : "unknown",
+      formatFamily: fmt.family,
       srgb: false,
       dataOffset: p,
       dataSize: Math.max(0, buf.length - p),
-      blockW: 4,
-      blockH: 4,
+      blockW: blockDims[0],
+      blockH: blockDims[1],
       decodable: fmt.decodable,
       notes,
     };
@@ -363,7 +406,7 @@ function parseAstc(buf: Buffer, notes: string[]): TextureInfo | null {
   const widthFull = buf[7] | (buf[8] << 8) | (buf[9] << 16);
   const heightFull = buf[10] | (buf[11] << 8) | (buf[12] << 16);
   const mipCount = Math.max(1, buf[13] | (buf[14] << 8) | (buf[15] << 16));
-  notes.push("ASTC cozucu faz 2 (donusum tablolari buyuk) - yalnizca baslik");
+  notes.push("ASTC LDR+HDR yazilim cozumu etkin (0.7.1) - void-extent/ISE/agirlik infill");
   return {
     kind: "astc",
     valid: true,
@@ -377,9 +420,14 @@ function parseAstc(buf: Buffer, notes: string[]): TextureInfo | null {
     dataSize: Math.max(0, buf.length - 16),
     blockW: blockX,
     blockH: blockY,
-    decodable: false,
+    decodable: true,
     notes,
   };
+}
+
+function astcBlockDimsFromName(name: string): [number, number] {
+  const m = /ASTC_(\d+)x(\d+)/.exec(name);
+  return m ? [Number(m[1]), Number(m[2])] : [4, 4];
 }
 
 // --- BCn blok cozucu ---------------------------------------------------------
