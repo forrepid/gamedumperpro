@@ -83,6 +83,13 @@ export function detectFile(buf: Buffer, fileName: string): DetectedFile {
     return { kind: isMap ? "umap" : "uasset", detail: `Unreal Engine ${isMap ? "harita (.umap)" : "varlik (.uasset)"}` };
   }
 
+  // --- .usmap (unversioned tip esleme; CUE4Parse UsmapParser formati,
+  //     0.7.2: u16 magic 0x30C4 + u8 surum; sicistirilmis varyantlar da ayni
+  //     konteyner magicsini tasir - ayrinti parseUsmap'te) ---
+  if (buf.length >= 8 && buf.readUInt16LE(0) === 0x30c4 && buf[2] <= 5) {
+    return { kind: "usmap", detail: "Unreal Engine .usmap tip eslemesi - unversioned property semasi" };
+  }
+
   // --- Mach-O / fat (iOS ipa / macOS) ---
   if (buf.length >= 32) {
     const m = buf.readUInt32LE(0);

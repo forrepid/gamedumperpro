@@ -990,6 +990,86 @@ davranisi referans; GPL-3 (Snooper/CUE4Parse) kod vendoring YAPILMAZ).
 
 ---
 
+### 1.36 D-2 faz 2 + D-3 faz 2/3 (0.7.2): Zydis vendoring + Kismet bytecode + .usmap sema (YENI - TAMAMLANDI)
+
+Oneri havuzu 2.4-D'nin acik kalan maddeleri; arastirma dokumani
+`docs/INTEGRATION-RESEARCH.md`. Referans dogrulamasi upstream kaynak
+incelemesiyle yapildi (CUE4Parse KismetExpression.cs/EExprToken.cs/UsmapParser.cs,
+UAssetAPI StructExport.cs/AssetBinaryReader.cs/EGame.cs eslemeleri; 0.7.2'de
+kaynak-temelli dogrulama, basta hafizadan yazilan tablolarin duzeltmesi).
+
+**D-2 faz 2 - Zydis vendoring + `--asm` (C++ motoru):**
+
+- **Zydis v4.1.1 vendoring** (`vendor/zydis/`): Zycore bagimligiyla birlikte
+  (99 dosya; include/src/Generated tablolari + LICENSE x2 + VENDOR.md kayit);
+  .git/docs/examples/tests/msvc/cmake agaclarini temizlendi. C11 +
+  ZYDIS_STATIC_BUILD/ZYCORE_STATIC_COMPILE tanimlariyla 18+13 C TU derlenir,
+  g++ motoruyla baglanir (tam regresyon EXIT 0).
+- **`--asm <file> [offset] [len]`** (`src/asm/AsmTool.{h,cpp}` + main.cpp
+  dispatch): x86-64 Intel-sozdizimi listeleme (ADDR/BYTES/INSTRUCTION kolonlari,
+  hex ofset + bayt + mnemonic/operand), 1 MiB giris + 8192 komut kepeni,
+  db 0xFF fallback; **`--asm-json`** (addr/offset/length/bytes/text/bad;
+  JSON dogrulanmis). `--modules` asm kaydi (0.1.0). CMakeLists zydis_vendor
+  static lib hedefi (EXISTS guard'li).
+- **Dogrulama**: E8 rel32 call + 0F 84 jz + C5 VEX vmovups + 0F 05 syscall
+  blob'u birebir (uzunluklar 5/6/8/2, rip-goreli cozum 0xD+8+0x10=0x25);
+  offset/len argumanlari; --modules/--help regresyonu.
+
+**D-3 faz 2 - Kismet (Blueprint) bytecode okuyucu (`kismet.ts`, web TS):**
+
+- **Opcode tablosu**: CUE4Parse EExprToken.cs birebir (UE4+/UE5.8 tablosu;
+  0x00 LocalVariable ... 0x73 AutoRtfmAbort; 100 ifade sinifi).
+- **Operand yuruyusu**: her komut icin upstream dogrulamali duzen
+  (degisken ref'leri KismetPropertyPointer, cagrilar EndFunctionParms
+  sonlandiricili param listesi, StructConst/ArrayConst/MapConst/SetConst
+  kapsayicilari + End* sonlandiricilari, SwitchValue case yapisi, TextConst
+  FScriptText tipleri, Context/ClassContext u32 offset + prop ptr,
+  InstrumentationEvent InlineEvent FName, AutoRTFM param/terminator).
+- **KismetPropertyPointer surum esigi**: UE4.26+ (FileVersionUE4 >= 522,
+  CUE4Parse EGame.cs eslemesi) veya UE5 => FFieldPath (i32 count + countxFName
+  + i32 owner); oncesi ham i32 FPackageIndex. Ilk okumada sahicilik
+  kontrolu; anomalide legacy forma dinamik dus + not.
+- **Script konumu**: property listesinden sonra i32 iCodeSize + i32
+  storageSize + storage baytlari (UAssetAPI StructExport.Read); UStruct
+  sinif kepeni (Function/UbergraphPage/BlueprintGeneratedClass/ScriptStruct);
+  unversioned asset'lerde de calisir (property yuruyusunden bagimsiz).
+- **Metin uretimi**: `let member Health = 42i`, `pure Function(1.5f, 7b)`,
+  `callvirt MoveForward(self, name Attack)`, `jumpIfNot 0x2a if (...)`,
+  `struct ... { ... }` tarzi tek-satir gosterim + calls/vars ozetleri.
+- **Kepenkler/durst**: 2000 komut, derinlik 24, metin 240 kar, 50k toplam op;
+  bilinmeyen opcode => yuruyus durur (stopReason); EndOfScript'siz bitis
+  shipped normali olarak complete=true.
+- **API/UI**: `UassetExportEntry.kismet/insns` (DB ozeti 64 komut; route 512;
+  `/api/uploads/[id]/assetdeep` + `?json=1`); "Asset Derinligi" export
+  satirinda `kismet N` rozeti, acilir panelde komut listesi (offset/opcode/
+  metin) + cagri rozetleri; arama kismet cagrilari da tarar.
+- **Dogrulama** (`scripts/verify-kismet-usmap.ts`): sentetik uasset (UE4.27
+  FFieldPath + UE4.23 legacy i32 formlari) birebir 5 komut/metin; calls/vars;
+  usmap 3 fixture; **38 PASS / 0 FAIL**.
+
+**D-3 faz 3 - .usmap okuyucu (`usmap.ts`, web TS):**
+
+- **Konteyner** (CUE4Parse UsmapParser.cs birebir): u16 magic 0x30C4, u8
+  surum (0..5), v1+ hasVersioning, v5+ FEngineVersion (u16 major/minor/patch
+  + u32 CL + FString branch), FPackageFileVersion (i32 UE4 + i32 UE5),
+  custom version tablosu (i32 count + 20B/girdi), u32 NetCL; sikistirma
+  (0 None, 1 Oodle, 2 Brotli, 3 ZStandard) + u32 compSize/decompSize.
+- **Payload**: isim LUT (u8/u16 uzunluk), enumlar (LargeEnums u16 sayim,
+  ExplicitEnumValues u64 deger + isim; oncesi ordinal), structlar (isim +
+  super + u16 propertyCount/serializable + prop girisleri u16 index, u8
+  arrayDim, isim, EPropertyType ordinal + tip-basina ek (EnumProperty inner+
+  enum adi, StructProperty struct adi, Array/Set/Optional inner, Map key+val)).
+- **Sikistirma**: None + Brotli (node:zlib brotliDecompressSync) + ZStandard
+  (zstdDecompressSync varsa); Oodle => durust not (cozucumuz yok).
+- **API/UI**: `detect.ts` usmap kind (magic 0x30C4), analiz ozeti ilk 500
+  enum/struct; `GET /api/uploads/[id]/usmap` (+`?json=1` tam tablo) +
+  "usmap" sekmesi (stat kartlari, surum/sikistirma/paket-surum rozetleri,
+  struct prop tablolari + enum panelleri, arama, JSON indirme).
+- **Sinir**: unversioned .uasset + .usmap ESLESMESI (schema tabanli property
+  yuruyusu) ileri vade - yalnizca sema goruntuleme (durst not).
+
+---
+
 ## 2. YAPILACAKLAR (yol haritasi)
 
 ### 2.1 Kisa vade
@@ -1145,8 +1225,8 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | # | Depo | Lisans | Plan | Durum |
 |---|---|---|---|---|
 | D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC2/BC3/BC4/BC5/**BC7/BC6H** + ETC1/ETC2 + **ASTC LDR**) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0 + 0.7.1 faz 2** (bkz. 1.35: BC7/BC6H bcdec-referans 905/905 vektor; ASTC Arm-referans 64/64 blok; HDR CEM gri kepenk) |
-| D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1** (bkz. 1.34: VEX cozum + minimum uzunluk + rel gostergesi; faz 2 C++ vendoring ileri vade) |
-| D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0** |
+| D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1 + 0.7.2 faz 2** (bkz. 1.34 + 1.36: Zydis v4.1.1 vendoring, `--asm`/`--asm-json`, blob dogrulamasi) |
+| D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0 + 0.7.2 faz 2/3** (bkz. 1.36: Kismet bytecode okuyucu - opcode tablosu CUE4Parse kaynak dogrulamali, FFieldPath esigi 522, 38 PASS fixture; .usmap sema okuyucu + UI; unversioned property yuruyusu ileri vade) |
 | D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; faz 3 WebGL mesh ileri vade) |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
 | D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |

@@ -42,6 +42,12 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "UAsset magic bulunamadi" }, { status: 404 });
   }
 
+  // 0.7.2: route govde korumasi - kismet komut listesi export basina 512
+  // (ozet zaten var; tam liste buyuk Blueprint'lerde MByte'lar tasiyabilir)
+  for (const e of info.exports) {
+    if (e.insns && e.insns.length > 512) e.insns = e.insns.slice(0, 512);
+  }
+
   if (req.nextUrl.searchParams.get("json") === "1") {
     return new NextResponse(uassetToJson(info), {
       status: 200,

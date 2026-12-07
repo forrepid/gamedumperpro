@@ -342,6 +342,51 @@ interface AnalysisResultShape {
       propCount: number;
       note?: string;
       props?: UassetPropNode[];
+      // 0.7.2: Kismet bytecode ozeti + komut listesi (kesikli - tam liste route'ta)
+      kismet?: {
+        scriptSize: number;
+        insnCount: number;
+        complete: boolean;
+        stopReason?: string;
+        calls: string[];
+        vars: string[];
+        notes: string[];
+      };
+      insns?: { offset: number; op: number; name: string; text: string }[];
+    }[];
+    notes: string[];
+    error?: string;
+  };
+  // 0.7.2: .usmap sema (unversioned tip eslemeleri)
+  usmapSchema?: {
+    valid: boolean;
+    compressed: string;
+    version: number;
+    hasVersioning: boolean;
+    versionUE4?: number;
+    versionUE5?: number;
+    engineVersion?: string;
+    netCL?: number;
+    enumCount: number;
+    structCount: number;
+    nameCount: number;
+    enums: { name: string; pairs: { key: string; value: string }[] }[];
+    structs: {
+      name: string;
+      superName: string;
+      propertyCount: number;
+      props: {
+        name: string;
+        index: number;
+        arrayDim: number;
+        kind: string;
+        structType?: string;
+        enumName?: string;
+        innerKind?: string;
+        innerStructType?: string;
+        innerEnumName?: string;
+        valueKind?: string;
+      }[];
     }[];
     notes: string[];
     error?: string;
@@ -423,7 +468,7 @@ function entropyClass(e: number): string {
 function KindIcon({ kind, className }: { kind: string; className?: string }) {
   const cls = className ?? "h-4 w-4";
   if (kind === "apk" || kind === "zip") return <FileArchive className={cls} />;
-  if (kind === "pak" || kind === "utoc" || kind === "ucas" || kind === "uasset" || kind === "umap") return <FileArchive className={cls} />;
+  if (kind === "pak" || kind === "utoc" || kind === "ucas" || kind === "uasset" || kind === "umap" || kind === "usmap") return <FileArchive className={cls} />;
   if (kind === "elf") return <Package className={cls} />;
   if (kind === "minidump" || kind === "memmap") return <MemoryStick className={cls} />;
   return <Binary className={cls} />;
@@ -1556,6 +1601,12 @@ function ResultPanel({
                 Asset ({r.assetDeep.exportCount})
               </TabsTrigger>
             )}
+            {r.usmapSchema && (
+              <TabsTrigger value="usmap" className={TRIGGER_CLS}>
+                <Table2 className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                usmap ({r.usmapSchema.structCount})
+              </TabsTrigger>
+            )}
             {r.storeManifest && (
               <TabsTrigger value="magaza" className={TRIGGER_CLS}>
                 <Package className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
@@ -2639,6 +2690,13 @@ function ResultPanel({
           {r.assetDeep && (
             <TabsContent value="asset" className="mt-4">
               <AssetDeepTab uploadId={detail.upload.id} deep={r.assetDeep} />
+            </TabsContent>
+          )}
+
+          {/* ---------- USMAP SEMA (0.7.2) ---------- */}
+          {r.usmapSchema && (
+            <TabsContent value="usmap" className="mt-4">
+              <UsmapTab uploadId={detail.upload.id} m={r.usmapSchema} />
             </TabsContent>
           )}
 
@@ -5593,7 +5651,8 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
         (e) =>
           e.name.toLowerCase().includes(ql) ||
           e.className.toLowerCase().includes(ql) ||
-          (e.props ?? []).some((pr) => pr.name.toLowerCase().includes(ql)),
+          (e.props ?? []).some((pr) => pr.name.toLowerCase().includes(ql)) ||
+          (e.kismet ? e.kismet.calls.some((cn) => cn.toLowerCase().includes(ql)) : false),
       )
     : deep.exports;
 
@@ -5632,6 +5691,11 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
               <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-emerald-400">
                 {e.className}
               </Badge>
+              {e.kismet && (
+                <Badge variant="outline" className="border-violet-500/40 bg-violet-500/10 px-1 py-0 text-[9px] text-violet-300">
+                  kismet {e.kismet.insnCount}
+                </Badge>
+              )}
               {e.superName && <span className="text-[10px] text-zinc-500">: {e.superName}</span>}
               <span className="ml-auto text-[10px] text-zinc-500">
                 {formatBytes(e.size)} · {e.propCount} prop
@@ -5649,6 +5713,44 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
                       : "property yuruyusu yok (unversioned/kisim/ozet)"}
                   </div>
                 )}
+                {e.kismet && (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400">
+                      <Badge variant="outline" className="border-violet-500/40 bg-violet-500/10 px-1 py-0 text-[9px] text-violet-300">
+                        Kismet bytecode
+                      </Badge>
+                      <span>
+                        {e.kismet.scriptSize} B · {e.kismet.insnCount} komut ·{" "}
+                        {e.kismet.complete ? "tam cozuldu" : `kismi (${e.kismet.stopReason ?? "?"})`}
+                      </span>
+                    </div>
+                    {e.kismet.calls.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {e.kismet.calls.slice(0, 32).map((cn, i) => (
+                          <Badge key={i} variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-sky-300">
+                            {cn}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {e.insns && e.insns.length > 0 && (
+                      <div className="max-h-72 overflow-y-auto rounded border border-zinc-800 bg-zinc-950 scrollbar-thin">
+                        <div className="min-w-full font-mono text-[10px] leading-4">
+                          {e.insns.map((ins, i) => (
+                            <div key={i} className="flex gap-2 border-b border-zinc-900/60 px-2 py-0.5 last:border-b-0 hover:bg-zinc-900/60">
+                              <span className="w-12 shrink-0 text-right text-zinc-600">
+                                0x{ins.offset.toString(16).padStart(4, "0")}
+                              </span>
+                              <span className="w-44 shrink-0 truncate text-violet-300/90">{ins.name}</span>
+                              <span className="min-w-0 break-all text-zinc-300">{ins.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {e.kismet.notes.length > 0 && <div className="text-[10px] text-amber-300/80">{e.kismet.notes.join(" · ")}</div>}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -5658,6 +5760,115 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
       {deep.notes.length > 0 && (
         <div className="text-[11px] text-zinc-500">Notlar: {deep.notes.join(" · ")}</div>
       )}
+    </div>
+  );
+}
+
+// 0.7.2: .usmap sema gorunumu (unversioned tip eslemeleri: struct/enum tablolari)
+function UsmapTab({ uploadId, m }: { uploadId: string; m: NonNullable<AnalysisResultShape["usmapSchema"]> }) {
+  const [q, setQ] = useState("");
+  const ql = q.toLowerCase();
+  const structs = ql
+    ? m.structs.filter((s) => s.name.toLowerCase().includes(ql) || s.props.some((p) => p.name.toLowerCase().includes(ql)))
+    : m.structs;
+  const enums = ql
+    ? m.enums.filter((en) => en.name.toLowerCase().includes(ql) || en.pairs.some((p) => p.value.toLowerCase().includes(ql)))
+    : m.enums;
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="usmap surum" value={`v${m.version}`} />
+        <MiniStat label="Struct" value={`${m.structCount}`} />
+        <MiniStat label="Enum" value={`${m.enumCount}`} />
+        <MiniStat label="Isim LUT" value={`${m.nameCount}`} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+        <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-amber-300">
+          {m.compressed === "none" ? "sikistirma yok" : m.compressed}
+        </Badge>
+        {!m.valid && (
+          <Badge variant="outline" className="border-red-500/40 bg-red-500/10 px-1 py-0 text-[9px] text-red-300">
+            cozum kisitli
+          </Badge>
+        )}
+        {m.hasVersioning && (
+          <Badge variant="outline" className="border-emerald-500/40 px-1 py-0 text-[9px] text-emerald-300">
+            UE4 v{m.versionUE4 ?? "?"}
+            {m.versionUE5 ? ` · UE5 v${m.versionUE5}` : ""}
+          </Badge>
+        )}
+        {m.engineVersion && <span className="text-zinc-500">{m.engineVersion}</span>}
+        {m.netCL ? <span className="text-zinc-500">NetCL {m.netCL}</span> : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          placeholder="Struct/enum/property ara..."
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className="h-8 max-w-xs border-zinc-700 bg-zinc-950 text-xs"
+        />
+        <a href={`/api/uploads/${uploadId}/usmap?json=1`}>
+          <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            JSON indir
+          </Button>
+        </a>
+        <span className="text-[11px] text-zinc-500">
+          {structs.length} struct · {enums.length} enum listelendi
+        </span>
+      </div>
+      <div className="max-h-[460px] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 scrollbar-thin">
+        {structs.slice(0, 200).map((s) => (
+          <div key={s.name} className="border-b border-zinc-800/60 px-3 py-2 last:border-b-0">
+            <div className="flex flex-wrap items-baseline gap-1.5 text-xs">
+              <span className="font-medium text-zinc-200">{s.name}</span>
+              {s.superName && <span className="text-[10px] text-zinc-500">: {s.superName}</span>}
+              <Badge variant="outline" className="border-zinc-700 px-1 py-0 text-[9px] text-zinc-400">
+                {s.propertyCount} prop
+              </Badge>
+            </div>
+            {s.props.length > 0 && (
+              <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 text-[10px] sm:grid-cols-2 lg:grid-cols-3">
+                {s.props.slice(0, 24).map((p, i) => (
+                  <div key={i} className="flex items-baseline gap-1.5 truncate">
+                    <span className="text-zinc-500">[{p.index}]</span>
+                    <span className="text-zinc-300">{p.name}</span>
+                    <span className="text-emerald-400/80">{p.kind}</span>
+                    {p.structType && <span className="text-sky-300/80">{p.structType}</span>}
+                    {p.enumName && <span className="text-amber-300/80">{p.enumName}</span>}
+                    {p.innerKind && <span className="text-zinc-500">&lt;{p.innerKind}&gt;</span>}
+                  </div>
+                ))}
+                {s.props.length > 24 && <div className="text-zinc-600">+{s.props.length - 24} daha (JSON indir)</div>}
+              </div>
+            )}
+          </div>
+        ))}
+        {structs.length === 0 && m.structCount > 0 && (
+          <div className="p-3 text-xs text-zinc-500">Struct eslesmesi yok - tam liste JSON indir</div>
+        )}
+        {enums.length > 0 && (
+          <div className="border-t border-zinc-800 px-3 py-2">
+            <div className="mb-1 text-xs font-medium text-zinc-400">Enumlar ({m.enumCount})</div>
+            <div className="grid grid-cols-1 gap-1 text-[10px] sm:grid-cols-2 lg:grid-cols-3">
+              {enums.slice(0, 100).map((en) => (
+                <div key={en.name} className="rounded border border-zinc-800/70 bg-zinc-950/80 px-2 py-1">
+                  <div className="font-medium text-zinc-300">{en.name}</div>
+                  <div className="text-zinc-500">
+                    {en.pairs.slice(0, 6).map((p) => p.value).join(", ")}
+                    {en.pairs.length > 6 ? ` +${en.pairs.length - 6}` : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {structs.length === 0 && enums.length === 0 && m.structCount === 0 && m.enumCount === 0 && (
+          <div className="p-4 text-xs text-zinc-500">{m.error ?? "Sema verisi yok"}</div>
+        )}
+      </div>
+      {m.notes.length > 0 && <div className="text-[11px] text-zinc-500">Notlar: {m.notes.join(" · ")}</div>}
     </div>
   );
 }

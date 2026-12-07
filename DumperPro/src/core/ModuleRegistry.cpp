@@ -43,6 +43,7 @@ void ModuleRegistry::RegisterBuiltins() {
     Register({"net",     "0.3.0", "--serve HTTP upload + analysis server"});
     Register({"config",  "0.3.0", "games.ini profiles + built-in offset profiles"});
     Register({"binfold", "0.1.0", "binary diff/similarity: WARP function GUIDs + constraint matching"});
+    Register({"asm",     "0.1.0", "Zydis x86/x86-64 disassembler (vendored v4.1.1, MIT): --asm <file> [offset] [len] + --asm-json"});
 }
 
 const std::vector<EngineModule>& ModuleRegistry::Modules() {

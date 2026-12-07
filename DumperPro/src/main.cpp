@@ -35,6 +35,7 @@
 #include "file/StaticAnalyzer.h"
 #include "net/HttpServer.h"
 #include "hex/HexTool.h"
+#include "asm/AsmTool.h"
 #include "core/DataType.h"
 #include "il2cpp/Il2CppBinary.h"
 #include "il2cpp/Il2CppDummyDll.h"
@@ -88,6 +89,12 @@ struct Options {
     fs::path bindiffB;                      //                (target)
     fs::path bindiffJson;                   // opsiyonel JSON ciktisi
 
+    // ---- asm modu (Zydis x86-64 ayristirici, D-2 faz 2, vendor/zydis) ----
+    fs::path asmFile;                       // --asm <file>
+    u64 asmOffset = 0;                      // [offset, offset+len) baslangici
+    u64 asmLen = 0;                         // uzunluk (0 = dosya sonuna kadar, cap 1 MiB)
+    fs::path asmJson;                       // --asm-json <file> opsiyonel JSON ciktisi
+
     // ---- graph/flow/xref/cfg modu (cagri grafigi + akis izi + xref, 0.6.6/0.6.7; cfg 0.7.0) ----
     bool graph = false;                     // --graph: cagri grafigi (dot/json/csv/txt)
     bool flow = false;                      // --flow: acilis -> kapanis akis izi
@@ -118,6 +125,8 @@ static void PrintUsage() {
         "  DumperPro.exe --rsp 127.0.0.1:5555          GDB gdbstub okuma katmani (Android emulatore ELF canli)\n"
         "  DumperPro.exe --serve                       local web upload mode (default port 8420)\n"
         "  DumperPro.exe --bindiff old.exe new.exe     binary diff: function GUIDs + similarity\n"
+        "  DumperPro.exe --asm kod.bin 0x1000 64       Zydis x86-64 disassembly (Intel, gercek decoder)\n"
+        "  DumperPro.exe --asm dump.bin --asm-json a.json  listing + JSON cikti\n"
         "  DumperPro.exe --file oyun.exe --graph       cagri grafigi (dot/json/csv/txt)\n"
         "  DumperPro.exe --file oyun.dex --graph       DEX cagri grafigi (invoke-kind + method_ids)\n"
         "  DumperPro.exe --file oyun.exe --cfg         temel blok grafigi (cfg.json + dongu ozeti)\n"
@@ -158,6 +167,12 @@ static void PrintUsage() {
         "  --hex-live            apply patches to the live process via Write\n"
         "  --hex-bits <32|64>    code view mode (default 64)\n"
         "  --hex-rows <n>        default row count (default 16)\n"
+        "  --asm <file> [o] [l]  disassemble bytes [o, o+l) as x86-64, Intel syntax\n"
+        "                        (Zydis vendored v4.1.1; offset/len hex 0x.. or dec;\n"
+        "                        default offset 0, len to EOF, input cap 1 MiB,\n"
+        "                        listing cap 8192 instructions; undecodable bytes -> db 0xXX)\n"
+        "  --asm-json <file>     with --asm: also write the listing as JSON\n"
+        "                        (fields: offset, bytes hex, text)\n"
         "  --out <dir>           output directory (default ./DumperPro_Out/<game>_<timestamp>)\n"
         "  --ini <games.ini>     config file (default ./games.ini)\n"
         "  --device <lc>         LeechCore device (fpga / file://dump.bin / dump://x.dmp - see docs/LEECH.md)\n"
@@ -262,6 +277,24 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
             if (o.graphMax < 16 || o.graphMax > 1000000) { err = "--graph-max must be 16..1000000"; return false; }
         }
         else if (a == "--hex") { o.hex = true; }
+        else if (a == "--asm") {
+            // --asm <file> [offset] [len]: offset/len 0x.. hex veya ondalik;
+            // sonraki arg '-' ile basliyorsa pozisyonel liste biter (bayan gecer)
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {
+                err = "--asm needs a file: --asm <file> [offset] [len]"; return false;
+            }
+            o.asmFile = argv[++i];
+            for (int pos = 0; pos < 2 && i + 1 < argc && argv[i + 1][0] != '-'; pos++) {
+                std::string v = argv[++i];
+                u64 num = 0;
+                if (!asmtool::AsmTool::ParseNum(v, num)) {
+                    err = std::string("invalid --asm ") + (pos ? "len" : "offset") + ": " + v;
+                    return false;
+                }
+                if (pos == 0) o.asmOffset = num; else o.asmLen = num;
+            }
+        }
+        else if (a == "--asm-json") { std::string v; if (!next(v)) return false; o.asmJson = v; }
         else if (a == "--hex-view") { if (!next(o.hexViews.emplace_back())) return false; }
         else if (a == "--hex-code") { if (!next(o.hexCodes.emplace_back())) return false; }
         else if (a == "--hex-binary") { if (!next(o.hexBinaries.emplace_back())) return false; }
@@ -306,17 +339,22 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
 
     int modes = (o.process.empty() ? 0 : 1) + (o.pid ? 1 : 0) + (o.file.empty() ? 0 : 1) +
                 (o.device.empty() ? 0 : 1) + (o.rsp.empty() ? 0 : 1) + (o.serve ? 1 : 0) +
-                (o.bindiffA.empty() ? 0 : 1);
+                (o.bindiffA.empty() ? 0 : 1) + (o.asmFile.empty() ? 0 : 1);
     if (o.listProcesses) {
         // list modu baska hedeflerle kombine edilemez (exit-once komutu, --modules gibi)
         if (modes > 0) { err = "--list-processes cannot be combined with a target (--process/--pid/--file/--device/--rsp/--serve/--bindiff)"; return false; }
         return true;
     }
     if (o.deepScan) { err = "--deep requires --list-processes"; return false; }
-    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --rsp, --serve or --bindiff"; return false; }
-    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --rsp / --serve / --bindiff can be used"; return false; }
+    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --rsp, --serve, --bindiff or --asm"; return false; }
+    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --rsp / --serve / --bindiff / --asm can be used"; return false; }
     if (!o.bindiffA.empty() && o.bindiffB.empty()) { err = "--bindiff needs two files: --bindiff <fileA> <fileB>"; return false; }
     if (!o.bindiffJson.empty() && o.bindiffA.empty()) { err = "--bindiff-json requires --bindiff"; return false; }
+    if (!o.asmJson.empty() && o.asmFile.empty()) { err = "--asm-json requires --asm"; return false; }
+    if (!o.asmFile.empty() && (o.hex || o.graph || o.cfg || o.flow || o.xref ||
+                               o.serve || !o.metadata.empty() || o.listProcesses)) {
+        err = "--asm is a standalone file mode; combine only with --asm-json/--verbose"; return false;
+    }
     // hex modu bir hedef gerektirir; serve ile kullanilamaz
     if (o.hex && !o.device.empty()) { err = "--hex cannot be combined with --device (no module model at device level)"; return false; }
     const bool anyHexAction = !o.hexViews.empty() || !o.hexCodes.empty() || !o.hexBinaries.empty() ||
@@ -926,6 +964,54 @@ static int RunBindiffMode(const Options& opt) {
 }
 
 // ---------------------------------------------------------------------------
+// --asm modu: Zydis tabanli gercek x86/x86-64 ayristirici (D-2 faz 2,
+// vendor/zydis - Zydis v4.1.1 + Zycore, MIT). Ham dosya araligini linear
+// sweep ile listeler: 0xRVA <hex baytlar> <mnemonik> <operandlar>.
+// --asm-json: ayni listenin minimal JSON ciktisi (bindiff-json deseninin aynisi).
+// ---------------------------------------------------------------------------
+static int RunAsmMode(const Options& opt) {
+    Log::Banner("DumperPro - Zydis Disassembler (x86-64)");
+
+    std::vector<u8> data;
+    u64 realOffset = opt.asmOffset;
+    std::string err;
+    if (!asmtool::AsmTool::LoadRange(opt.asmFile, opt.asmOffset, opt.asmLen,
+                                     data, realOffset, err)) {
+        FailWithHint(err, "check the path/offset (giris capi 1 MiB)");
+        return 2;
+    }
+    Log::Info("Dosya: %s | aralik: %s + %s bayt",
+              opt.asmFile.string().c_str(),
+              Hex(realOffset).c_str(), Hex((u64)data.size()).c_str());
+
+    const asmtool::AsmListing l = asmtool::AsmTool::Disassemble(
+        data.data(), data.size(), realOffset);
+    if (!l.ok) {
+        FailWithHint("asm decode failed: " + l.lastError, "");
+        return 4;
+    }
+
+    Log::Raw(asmtool::AsmTool::BuildReport(l, opt.asmFile.filename().string()));
+    if (l.truncated) {
+        Log::Warn("listing %zu talimatta kesildi (devam icin: --asm %s %s)",
+                  asmtool::AsmTool::kMaxInstrs, opt.asmFile.string().c_str(),
+                  Hex(realOffset + (u64)l.rangeLen).c_str());
+    }
+
+    if (!opt.asmJson.empty()) {
+        std::ofstream out(opt.asmJson, std::ios::binary | std::ios::trunc);
+        if (!out.good()) {
+            FailWithHint("cannot write JSON: " + opt.asmJson.string(), "");
+            return 2;
+        }
+        out << asmtool::AsmTool::BuildJson(l, opt.asmFile.filename().string(),
+                                           realOffset, opt.asmLen);
+        Log::Ok("JSON written: %s", opt.asmJson.string().c_str());
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // --graph modu: cagri grafigi (call graph) - PE x86/x64 / ELF64 x86-64 (0.6.6);
 // DEX (A-6, 0.7.0): invoke-kind opkodlari + method_ids cozumu.
 // Ciktilar: callgraph.txt (Turkce), callgraph.json, callgraph.dot, callgraph.csv
@@ -1526,6 +1612,11 @@ int main(int argc, char** argv) {
     // ---- binfold diff modu: iki binary karsilastirma (binfold module) ----
     if (!opt.bindiffA.empty()) {
         return RunBindiffMode(opt);
+    }
+
+    // ---- asm modu: Zydis x86-64 ayristirici (--asm <file> [offset] [len]) ----
+    if (!opt.asmFile.empty()) {
+        return RunAsmMode(opt);
     }
 
     // ---- cagri grafigi / akis izi / xref / cfg modu (0.6.6-0.7.0, yalniz --file) ----

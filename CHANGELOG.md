@@ -1,6 +1,81 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.2] — 2026-12-07
+
+### Eklendi — D-2 faz 2 (Zydis vendoring + `--asm`) + D-3 faz 2/3 (Kismet bytecode + .usmap sema)
+
+**Neden:** Öneri havuzu 2.4-D'nin açık kalan maddeleri (6-depo entegrasyonunun
+son fazları). Referans doğrulaması upstream kaynak incelemesiyle yapıldı:
+CUE4Parse `KismetExpression.cs`/`EExprToken.cs`/`UsmapParser.cs` +
+UAssetAPI `StructExport.cs`/`AssetBinaryReader.cs`/`EGame.cs` sürüm
+eşlemeleri (hafızadan yazılan tabloların kaynak-temelli düzeltmesi).
+
+**C++ motoru (DumperPro):**
+
+- **D-2 faz 2 Zydis v4.1.1 vendoring** (`vendor/zydis/`): Zycore bağımlılığı
+  dahil (99 dosya: include/src/Generated tabloları + LICENSE×2 + VENDOR.md;
+  .git/docs/examples/tests/msvc temizlendi). C11 + ZYDIS_STATIC_BUILD +
+  ZYCORE_STATIC_COMPILE; 18 Zydis + 13 Zycore C TU g++ motoruna bağlanır
+  (tam regresyon EXIT 0; CMakeLists `zydis_vendor` static lib hedefi).
+- **`--asm <file> [offset] [len]`** (`src/asm/AsmTool.{h,cpp}` + main.cpp):
+  x86-64 Intel sözdizimi listeleme (ADDR/BYTES/INSTRUCTION), 1 MiB girişe
+  8192 komut kepeni, `db 0xFF` fallback + **`--asm-json`**
+  (addr/offset/length/bytes/text/bad). `--modules` asm kaydı.
+  Doğrulama: call/jz/vmovups/syscall blob'u birebir (uzunluklar + rip-goreli
+  hedef çözümü), `--asm-json` JSON-geçerli, offset/len argümanları.
+
+**Web platformu (sıfır-bağımlılık TS; kod kopyalama yok, format davranışı
+referans):**
+
+- **D-3 faz 2 Kismet bytecode okuyucu** (`kismet.ts` + `ueasset.ts` bağlama):
+  - Opcode tablosu CUE4Parse `EExprToken.cs` birebir (UE4+→UE5.8; 0x00
+    LocalVariable … 0x73 AutoRtfmAbort) + her komut için upstream
+    doğrulamalı operand düzenleri (değişken ref'leri, çağrı param
+    listeleri, StructConst/ArrayConst/MapConst/SetConst kapsayıcıları,
+    SwitchValue, TextConst FScriptText, Context, InstrumentationEvent,
+    AutoRTFM).
+  - KismetPropertyPointer sürüm eşiği: UE4.26+ (FileVersionUE4 ≥ 522,
+    CUE4Parse EGame.cs eşlemesi) veya UE5 → FFieldPath (count + FName'ler +
+    owner); öncesinde ham i32 FPackageIndex — ilk okumada sahicilik
+    kontrolü, anomalide dinamik legacy düşüşü + not.
+  - Script konumu: property listesinden sonra i32 iCodeSize + i32
+    storageSize + storage (UAssetAPI StructExport.Read); UStruct sınıf
+    kepeni (Function/UbergraphPage/BlueprintGeneratedClass/ScriptStruct);
+    unversioned asset'lerde de çalışır. `readTagListClean`: None
+    sonlandırıcısında pozisyon korunur (script başlığı okunur), hata
+    yolunda eski tüket-davranışı.
+  - Tek-satır metin üretimi (`let member Health = 42i`,
+    `pure Function(1.5f, 7b)`, `callvirt MoveForward(self, name Attack)`)
+    + calls/vars özetleri; kepenkler: 2000 komut / derinlik 24 / 50k op;
+    bilinmeyen opcode → durust durus (stopReason).
+  - API: `UassetExportEntry.kismet/insns` (DB 64 komut, route 512 komut);
+    "Asset Derinligi" panelinde `kismet N` rozeti + komut listesi +
+    çağrı rozetleri; arama çağrı adlarını da tarar.
+- **D-3 faz 3 .usmap okuyucu** (`usmap.ts` + detect.ts + route + UI):
+  - Konteyner CUE4Parse UsmapParser.cs birebir: u16 magic 0x30C4, u8
+    sürüm 0..5, hasVersioning + FEngineVersion + FPackageFileVersion
+    (UE4/UE5) + custom versions + NetCL; sıkıştırma None/Brotli/Zstd
+    (node:zlib; Oodle → durust not) + compSize/decompSize.
+  - Payload: isim LUT, enumlar (LargeEnums + ExplicitEnumValues), struct
+    şemaları (EPropertyType ordinal tablosu + tip-başına ek alanlar).
+  - `GET /api/uploads/[id]/usmap` (+`?json=1`) + "usmap" sekmesi (stat
+    kartları, sürüm/sıkıştırma/sürüm rozetleri, struct/enum tabloları,
+    arama, JSON indirme).
+  - Sınır: unversioned .uasset + .usmap eşleştirmesi (schema-tabanlı
+    property yürüyüşü) ileri vade — yalnızca sema görüntüleme.
+
+**Doğrulama:**
+
+- `scripts/verify-kismet-usmap.ts`: sentetik uasset (UE4.27 FFieldPath +
+  UE4.23 legacy i32) birebir 5 komut/metin + calls/vars; sentetik usmap
+  (v5 ham + brotli + kırpılmış durust hata) — **38 PASS / 0 FAIL**.
+- agent-browser E2E: kismet fixture upload → "Asset (1)" sekmesi → export
+  açılır → "Kismet bytecode / tam cozuldu" + 5 komut metni birebir;
+  usmap fixture upload → "usmap (1)" sekmesi → MyStruct props +
+  EAttackType (Melee, Ranged) + arama filtresi; mobil 390px yatay taşma
+  yok; konsol hatasız; `bun run lint` temiz.
+
 ## [0.7.0] — 2026-12-05
 
 ### Eklendi — 6-depo entegrasyonu (web sekmeleri) + C++ graf/serve genislemesi

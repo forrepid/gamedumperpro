@@ -51,11 +51,17 @@ import type {
   UassetImportEntry,
   UassetPropNode,
 } from "./types";
+import { walkKismet } from "./kismet";
 
 // --- sabitler ---------------------------------------------------------------
 
 const UASSET_MAGIC = 0x9e2a83c1;
 const PKG_FILTER_EDITOR_ONLY = 0x80000000;
+
+// Kismet bytecode tasiyan UStruct siniflari (UAssetAPI StructExport kapsami;
+// 0.7.2: script konumu = property listesinden sonra 2x i32 + storage)
+const KISMET_CLASS_GATES = new Set(["Function", "UbergraphPage", "BlueprintGeneratedClass", "ScriptStruct"]);
+const CAP_MAX_SCRIPT = 8 * 1024 * 1024;
 
 const VER_TEMPLATEINDEX = 226;
 const VER_STRUCT_GUID = 365;
@@ -1016,6 +1022,32 @@ function readTagList(ctx: WalkCtx, c: Cur, end: number, depth: number): UassetPr
   return out;
 }
 
+// 0.7.2: export govdesi icin temiz-durus varyant: "None" sonlandiricisinda
+// pozisyon None'dan hemen sonra korunur (kismet script basligi buradan okunur);
+// hata durumunda eski davranistaki gibi kalan payload tuketilir. readOneTag
+// null'u hem None hem hatayi gosterdigi icin None ayrimi geriye-bakarak yapilir.
+function readTagListClean(ctx: WalkCtx, c: Cur, end: number, depth: number): UassetPropNode[] {
+  const out: UassetPropNode[] = [];
+  if (depth > CAP_MAX_DEPTH) return out;
+  let guard = CAP_MAX_PROPS_PER_EXPORT;
+  while (c.p < end && guard-- > 0) {
+    const before = c.p;
+    const node = readOneTag(ctx, c, depth);
+    if (node === null) {
+      // None mi? (before konumundaki FName "None" ise temiz durus)
+      const isNone =
+        c.p > before &&
+        before + 8 <= c.buf.length &&
+        makeFname(ctx.names, c.buf.readInt32LE(before), c.buf.readUInt32LE(before + 4)) === "None";
+      if (!isNone) c.p = end; // hata: eski davranis
+      break;
+    }
+    out.push(node);
+    if (c.p <= before) break; // ilerleme yok
+  }
+  return out;
+}
+
 // --- ana giris ---------------------------------------------------------------
 
 export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
@@ -1069,18 +1101,70 @@ export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
     hasExt,
   };
   let truncated = false;
+  // 0.7.2: Kismet bytecode baglami (fn/pkg cozuculer names + import/export uzerinden)
+  const kctx = {
+    ue4: s.ue4,
+    ue5: s.ue5,
+    fname: (idx: number, num: number) => makeFname(names, idx, num),
+    pkgIndex: (idx: number): string | null => {
+      if (idx === 0) return null;
+      if (idx < 0) {
+        const i = -idx - 1;
+        const iv = imp.imports[i];
+        return iv ? iv.objectName : `?import${i}?`;
+      }
+      const ev = exp.exports[idx - 1];
+      return ev ? ev.name : `?export${idx - 1}?`;
+    },
+  };
+  const tryKismet = (e: UassetExportEntry, pos: number): number => {
+    // script konumu (UAssetAPI StructExport.Read): i32 iCodeSize + i32
+    // storageSize + storage baytlari. Sahicilik: boyutlar 0..8MB, storage
+    // kalan baytlara sigmali; cozum tamamlanmali (yoksa durust kesilir).
+    if (!KISMET_CLASS_GATES.has(e.className)) return pos;
+    if (pos + 8 > buf.length) return pos;
+    const iCodeSize = buf.readInt32LE(pos);
+    const storageSize = buf.readInt32LE(pos + 4);
+    if (iCodeSize < 0 || iCodeSize > CAP_MAX_SCRIPT || storageSize < 0 || storageSize > CAP_MAX_SCRIPT) return pos;
+    if (pos + 8 + storageSize > buf.length) return pos;
+    if (storageSize === 0) return pos + 8; // bos script (BGC/ScriptStruct klasik durumu)
+    const script = buf.subarray(pos + 8, pos + 8 + storageSize);
+    const walk = walkKismet(script, kctx);
+    if (walk.insnCount === 0) return pos; // cozum yok - script degil (sessiz)
+    e.kismet = {
+      scriptSize: storageSize,
+      insnCount: walk.insnCount,
+      complete: walk.complete,
+      stopReason: walk.stopReason,
+      calls: walk.calls.slice(0, 128),
+      vars: walk.vars.slice(0, 128),
+      notes: walk.notes,
+    };
+    e.insns = walk.insns.slice(0, 4096);
+    if (!walk.complete) {
+      notes.push(`export "${e.name}" bayt kodu tam cozulemedi (${walk.stopReason ?? "?"})`);
+    }
+    return pos + 8 + storageSize;
+  };
   for (const e of exp.exports) {
     if (e.size <= 0 || e.size > 64 * 1024 * 1024) continue;
+    const c: Cur = { buf, p: e.offset, end: Math.min(e.offset + e.size, buf.length) };
     if (s.unversioned) {
       e.note = e.note ? `${e.note}; unversioned` : "unversioned";
       e.propCount = 0;
+      // 0.7.2: unversioned'da property yuruyusu yok ama Kismet bytecode
+      // surum-bagimsizdir - script yuruyusu yine denenir
+      if (KISMET_CLASS_GATES.has(e.className)) {
+        const next = tryKismet(e, c.p);
+        void next;
+      }
       continue;
     }
-    const c: Cur = { buf, p: e.offset, end: Math.min(e.offset + e.size, buf.length) };
-    const props = readTagList(ctx, c, c.end, 0);
+    const props = readTagListClean(ctx, c, c.end, 0);
     e.props = props.length ? props : undefined;
     e.propCount = props.length;
-    if (c.p < c.end && props.length > 0) {
+    tryKismet(e, c.p);
+    if (c.p < c.end && props.length > 0 && !e.kismet) {
       e.note = e.note ? `${e.note}; kisim` : "kisim (kalanki payload)";
       truncated = true;
     }

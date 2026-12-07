@@ -605,6 +605,7 @@ export interface AnalysisResult {
   vdf?: VdfInfo; // Steam VDF ozeti (Save Editor sekmesi)
   texture?: TextureInfo; // 0.7.0: doku konteyneri (DDS/KTX/PVR/ASTC)
   assetDeep?: UassetDeepInfo; // 0.7.0: uasset/umap derin parse (prop agaci ilk 48 export)
+  usmapSchema?: UsmapInfo; // 0.7.2: .usmap sema (enum + struct tablolari)
   storeManifest?: StoreManifestInfo; // 0.7.0: Epic/Steam/GOG manifestosu
   crashLog?: CrashLogInfo; // 0.7.0: cokme gunlugu + .NET demystify
   sdk?: SdkInfo; // uretilen SDK ciktilari (diskte: storage/sdk/<uploadId>)
@@ -726,6 +727,81 @@ export interface UassetExportEntry {
   props?: UassetPropNode[];
   propCount: number;
   note?: string;
+  // 0.7.2: Kismet (Blueprint) bytecode ozeti (Function/UbergraphPage/BGC export'lari)
+  kismet?: KismetSummary;
+  insns?: KismetInsn[];
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.2: Kismet bytecode okuyucu (kismet.ts - UAssetAPI/CUE4Parse davranisi
+// referans: EExprToken tablosu + operand duzenleri kaynak dogrulamali)
+// ---------------------------------------------------------------------------
+
+// Tek ust-seviye komut (statement): nested ifadeler metne gomulu render edilir
+export interface KismetInsn {
+  offset: number; // script-bagil bayt offseti
+  op: number; // opcode bayti
+  name: string; // EX_ adi (bilinmeyenlerde EX_0xNN)
+  text: string; // tek satir insan-okur gosterim
+}
+
+export interface KismetSummary {
+  scriptSize: number; // diskteki bayt kodu boyutu (storage)
+  insnCount: number; // ust-seviye komut sayisi
+  complete: boolean; // script sonuna kadar temiz cozuldu
+  stopReason?: string; // kesilme sebebi (bilinmeyen opcode, kepenk, desync)
+  calls: string[]; // cagirilan fonksiyonlar (CallMath/Final/Virtual/...)
+  vars: string[]; // referans verilen degiskenler (Local/Instance/Out)
+  notes: string[];
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.2: .usmap (unversioned tip esleme) okuyucu (usmap.ts - CUE4Parse
+// UsmapParser davranisi referans; magic 0x30C4, name-LUT payload)
+// ---------------------------------------------------------------------------
+
+export interface UsmapProp {
+  name: string;
+  index: number;
+  arrayDim: number;
+  kind: string; // EPropertyType adi (ByteProperty...)
+  structType?: string; // StructProperty struct adi
+  enumName?: string; // EnumProperty enum adi
+  innerKind?: string; // Array/Set/Map inner/property kind adi
+  innerStructType?: string;
+  innerEnumName?: string;
+  valueKind?: string; // MapProperty value kind adi
+}
+
+export interface UsmapStruct {
+  name: string;
+  superName: string;
+  propertyCount: number; // toplam (schema'daki)
+  props: UsmapProp[]; // serializable (diskte yazilan) props
+}
+
+export interface UsmapEnum {
+  name: string;
+  pairs: { key: string; value: string }[]; // key = deger (explicit veya ordinal)
+}
+
+export interface UsmapInfo {
+  kind: "usmap";
+  valid: boolean;
+  compressed: string; // none / oodle / brotli / zstd
+  version: number; // EUsmapVersion (0..5)
+  hasVersioning: boolean;
+  versionUE4?: number;
+  versionUE5?: number;
+  engineVersion?: string; // "5.1.1 CL123456 (Branch)" varsa
+  netCL?: number;
+  enumCount: number;
+  structCount: number;
+  nameCount: number;
+  enums: UsmapEnum[];
+  structs: UsmapStruct[];
+  notes: string[];
+  error?: string;
 }
 
 export interface UassetImportEntry {

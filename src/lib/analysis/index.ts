@@ -35,6 +35,7 @@ import { parseIl2CppMetadata, looksLikeMetadata, parseIl2CppMetadataCore } from 
 import { maybeAnalyzeIl2CppBinary } from "./il2cppbin";
 import { parseGameFiles } from "./gamefiles";
 import { parseUassetDeep } from "./ueasset";
+import { parseUsmap } from "./usmap";
 import { detectTexture, parseTexture } from "./texture";
 import { detectStoreManifest, parseStoreManifest } from "./storemanifest";
 import { parseCrashLog } from "./crashlog";
@@ -199,6 +200,7 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
   let mem: AnalysisResult["mem"];
   let texture: AnalysisResult["texture"];
   let assetDeep: AnalysisResult["assetDeep"];
+  let usmapSchema: AnalysisResult["usmapSchema"];
   let storeManifest: AnalysisResult["storeManifest"];
   let crashLog: AnalysisResult["crashLog"];
 
@@ -216,17 +218,40 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
           } else {
             delete e.props;
           }
+          // 0.7.2: Kismet ozeti kucuktur (tut); komut listesi kisaltilir
+          if (e.insns && e.insns.length > 64) e.insns = e.insns.slice(0, 64);
         }
         if (deep.names.length > 2048) deep.names = deep.names.slice(0, 2048);
         deep.imports = deep.imports.slice(0, 2000);
         assetDeep = deep;
+        const kismetExports = deep.exports.filter((x) => x.kismet).length;
         notes.push(
           `Asset derinligi: ${deep.exportCount} export, ${deep.importCount} import` +
+            (kismetExports > 0 ? `, ${kismetExports} kismet bytecode` : "") +
             (deep.notes.length ? ` (${deep.notes.length} not)` : ""),
         );
       }
     } catch (e) {
       errors.push(`Asset derinligi hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // --- 0.7.2: .usmap tip esleme semasi (unversioned property adlari) ---
+  if (kind === "usmap") {
+    try {
+      const um = parseUsmap(buf);
+      if (um) {
+        // DB satiri korumasi: enum/struct tablolari kisitli (tam liste route'ta)
+        if (um.enums.length > 500) um.enums = um.enums.slice(0, 500);
+        if (um.structs.length > 500) um.structs = um.structs.slice(0, 500);
+        usmapSchema = um;
+        notes.push(
+          `usmap semasi: ${um.enumCount} enum, ${um.structCount} struct` +
+            ` (${um.compressed}, usmap v${um.version})`,
+        );
+      }
+    } catch (e) {
+      errors.push(`usmap analizi hatasi: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -583,6 +608,7 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
     mem,
     texture,
     assetDeep,
+    usmapSchema,
     storeManifest,
     crashLog,
     // savegame/vdf: queue.ts dinamik zenginlestirme ile doldurulur (bellek limiti)
