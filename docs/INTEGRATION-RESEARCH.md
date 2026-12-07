@@ -85,6 +85,11 @@ PackageFileSummary + isim tablosu (B-8'in "FModel derinliği" eşiği bu değild
 
 **Yapılacak (CAPABILITIES D-3):** `src/lib/analysis/ueasset.ts` + API + UI. Effort: yüksek
 (faz 1 orta). Lisans: MIT.
+**DURUM 0.7.3:** faz 1+2+3 TAMAMLANDI (0.7.0/0.7.2) + faz 4 "unversioned
+property yürüyüşü (.usmap schema)" TAMAMLANDI (bkz. CAPABILITIES 1.37;
+`unversioned.ts`: FUnversionedHeader fragment/zero-maske + schema-driven değer
+akışı + özel struct formatları + super sema zinciri; kardes .usmap eşleştirme
++ UI rozetleri; 30 PASS fixture). Bu depo için açık madde KALMADI.
 
 ---
 
@@ -110,6 +115,14 @@ referansı (MIT/Apache ekosistemde toplanmış format bilgisi zaten kamuya açı
 
 **Yapılacak (CAPABILITIES D-4):** yukarıdaki fazlar; Effort: faz başına orta.
 Lisans: GPL-3 (kod yok; referans yalnızca format bilgisi).
+**DURUM 0.7.3:** faz 1+2+4 TAMAMLANDI (0.7.0/0.7.1). Kalan tek madde faz 3
+"WebGL mesh önizleme" (ayrı planlama): kapsamı büyük — (a) cook edilmiş
+StaticMesh/SkeletalMesh serileştirme şablonları (LOD/vertex/index buffer
+biçimleri sürüm- ve oyuncu-bağımlı) + (b) Three.js tabanlı önizleme
+bileşeni (src/components içinde; pak/ucas'tan çekilen mesh verisiyle).
+Önerilen ilk adım: viewer altyapısı + OBJ/GLB dışa-aktarım hattı (mevcut
+paket dizin indexi + ileride IoStore çekme ile besleme); gerçek mesh
+serileştirme ayrı araştırma turu gerektirir.
 
 ---
 

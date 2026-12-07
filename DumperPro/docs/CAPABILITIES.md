@@ -1067,6 +1067,78 @@ kaynak-temelli dogrulama, basta hafizadan yazilan tablolarin duzeltmesi).
   struct prop tablolari + enum panelleri, arama, JSON indirme).
 - **Sinir**: unversioned .uasset + .usmap ESLESMESI (schema tabanli property
   yuruyusu) ileri vade - yalnizca sema goruntuleme (durst not).
+  **0.7.3 GUNCELLEME**: bu sinir kaldirildi - bkz. 1.37.
+
+---
+
+### 1.37 D-3 faz 4 (0.7.3): unversioned .uasset property yuruyusu - .usmap schema (YENI - TAMAMLANDI)
+
+Oneri havuzu 2.4-D'nin "ileri vade" maddesi (6-depo entegrasyonunun son acik
+kalemi). Upstream dogrulamasi 0.7.3'te birebir yapildi: UAssetAPI master
+`Unversioned/FUnversionedHeader.cs` + `FFragment.cs` + `MainSerializer.cs`
+Read() unversioned kolu + `ExportTypes/Export.cs` GetClassTypeForAncestry +
+tip-basina PropertyTypes formatlari; Epic
+`UnversionedPropertySerialization.cpp` baglantisi upstream dosyada yorumlu.
+
+**FUnversionedHeader (`unversioned.ts` YENI modul, web TS):**
+
+- Fragment akisi (u16 LE, FFragment.Unpack birebir): SkipNum = v & 0x7F,
+  bHasAnyZeroes = v & 0x80, bIsLast = v & 0x100, ValueNum = (v >> 9) & 0x7F;
+  FirstNum zinciri onceki FirstNum + SkipNum; dongu bIsLast'a kadar.
+- Zero maske: hasZeroes'lu fragmentlarin ValueNum toplami kadar bit; <=8 -> 1B,
+  <=16 -> 2B, aksi ceil(bits/32) x u32; bit i = (b[i>>3] >> (i&7)) & 1 (LSB).
+  Bit 1 = sifir: property degeri "(sifir)", VERI TUKETMEZ (UAssetAPI
+  InitializeZero semantigi).
+- Fragment ilerletme (MainSerializer.Read birebir): propIndex > frag.LastNum
+  iken sonraki fragment (isLast'ta dur); practicing index schema.PropCount'u
+  asarsa super semaya iner (ziyaret seti + dongu korumasi).
+
+**Sema yuruyusu:**
+
+- Sema adi = export className (ClassIndex cozumu: import -> imp.objectName;
+  export -> exp.name; UAssetAPI GetClassTypeForAncestry birebir).
+- Deger okuyucular (tag yok, boyut bilgisi de yok - tip sabit):
+  Bool 1B; Int8/16/32/64 + UInt16/32/64; Float/Double; Byte (usmap enum ->
+  FName, yoksa 1B - BytePropertyData ReadCustom); Enum/Name (FName 8B);
+  Str/Utf8/Ansi (FString); Object/Weak/Lazy/Asset/Interface/Class (i32 pkg);
+  SoftObject (FString - SoftObjectPropertyData); Delegate (pkg+FName);
+  Multicast (i32 count + ciftler); FieldPath (FFieldPath: i32 count + FName'ler
+  + i32 resolvedOwner); Text (modern FTextHistory: None/Base/StringTable/
+  RawText/OrderedFormat/ArgumentFormat/Transform/AsNumber + FFormatArgumentValue
+  byte-tipli; 5..9 tarih tipleri durust kes); Optional (ReadBooleanInt i32 0/1
+  + inner); Array/Set (i32 count; struct elemanlarin HER BIRI yeni header);
+  Map (numKeysToRemove + keysToRemove degerleri + entries; MapPropertyData
+  birebir - unversioned'da da okunur).
+- Ozel struct formatlari (custom struct serialization): Vector/Rotator 3xf32,
+  Quat/Vector4/Plane 4xf32, Vector2D 2xf32, Matrix 16xf32, LinearColor 4xf32,
+  TwoVectors 6xf32, Box (min+max+1B), Color (i32 -> #RRGGBBAA), Guid 16B,
+  DateTime/Timespan i64, FrameNumber i32, FrameRate 2xi32, IntPoint 2xi32,
+  IntVector 3xi32, IntVector4 4xi32, FloatRange 2xf32, DoubleRange 2xf64,
+  Int32Range 2xi32, SoftObjectPath (ozet SoftObjectPathList index'i varsa i32;
+  UE5.1+ 2xFName+FString; degilse FName+FString).
+- Ozet genisletmesi: SoftObjectPathsCount/Offset artik yakalanir +
+  SoftObjectPathList okuyucu (ueasset.ts).
+
+**Baglama ve UI:**
+
+- `ueasset.ts`: parseUassetDeepInfo(buf, mappings?) opsiyonel parametre;
+  unversioned export'larda schema yuruyusu + sonrasinda Kismet denemesi; usmap
+  yoksa 0.7.2 davranisi aynen (not + yalnizca Kismet).
+- `assetdeep` route: kardes .usmap eslestirme (?usmap=<id> acik / ayni
+  parentId'de en son gecerli / parent'sizda en son gecerli - meta'da
+  explicit/sibling/recent ayrimi) + ?meta=1 hizli uç nokta.
+- UI (AssetDeepTab): teal rozet ".usmap eslesti: <dosya> (N struct)" /
+  amber rozet "unversioned: .usmap bulunamadi"; eslesmede 48-export ozet
+  kepenkini asan tam agac arka planda getirilir.
+
+**Kepenler/durst:** header 4096 fragment, bag 5000 prop, toplam 200k prop,
+derinlik 12, array gosterim 4096, map 2048, text arguman 64, soft path 100k;
+bilinmeyen usmap tipi / sema eksigi -> yuruyus kesilir + note (asla throw).
+
+**Dogrulama:** scripts/verify-unversioned.ts 30 PASS / 0 FAIL (fragman+maske+
+ozel struct+array+Byte+super zinciri; usmap-yok ve tag'li-regresyon testleri);
+verify-kismet-usmap.ts 38 PASS; canli API e2e (meta + tam yuruyus 7 prop
+birebir).
 
 ---
 
@@ -1226,7 +1298,7 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 |---|---|---|---|---|
 | D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC2/BC3/BC4/BC5/**BC7/BC6H** + ETC1/ETC2 + **ASTC LDR**) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0 + 0.7.1 faz 2** (bkz. 1.35: BC7/BC6H bcdec-referans 905/905 vektor; ASTC Arm-referans 64/64 blok; HDR CEM gri kepenk) |
 | D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1 + 0.7.2 faz 2** (bkz. 1.34 + 1.36: Zydis v4.1.1 vendoring, `--asm`/`--asm-json`, blob dogrulamasi) |
-| D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0 + 0.7.2 faz 2/3** (bkz. 1.36: Kismet bytecode okuyucu - opcode tablosu CUE4Parse kaynak dogrulamali, FFieldPath esigi 522, 38 PASS fixture; .usmap sema okuyucu + UI; unversioned property yuruyusu ileri vade) |
+| D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi) | **TAMAMLANDI 0.7.0 + 0.7.2 faz 2/3 + 0.7.3 faz 4** (bkz. 1.36: Kismet bytecode okuyucu + .usmap sema okuyucu; bkz. 1.37: unversioned property yuruyusu - FUnversionedHeader fragment/zero-maske + schema-driven deger akisi + ozel struct formatlari + super sema zinciri + kardes usmap eslestirme UI rozetleri; 30 PASS fixture) |
 | D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; faz 3 WebGL mesh ileri vade) |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
 | D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |

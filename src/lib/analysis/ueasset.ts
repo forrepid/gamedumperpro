@@ -39,9 +39,14 @@
 //
 // ONEMLI NOTLAR:
 //   1) OKUMA-ONLY: yazma/duzenleme kapsam disi (save editor hatti baska modul).
-//   2) Unversioned (.usmap) asset'ler desteklenmez - notes'a yazilir.
-//   3) Payload yuruyusu size-bounded: tag'in size alanina saygi; uyumsuzlukta
-//      export kesilir + note (UAssetAPI "robust fail-safe" semantigi).
+//   2) Unversioned (PKG_UnversionedProperties): property tag'leri diske yazilmaz;
+//      0.7.3 itibariyla GECERLI bir .usmap verildiginde schema tabanli yuruyus
+//      yapilir (unversioned.ts - UAssetAPI FUnversionedHeader + MainSerializer
+//      unversioned kolu birebir); usmap yoksa notes'a yazilir ve yalnizca
+//      Kismet bytecode yuruyusu denenir.
+//   3) Payload yuruyusu size-bounded (tagged); unversioned'da tag olmadigindan
+//      boyut bilgisi de yoktur - schema dogruysa deger akisi birebir yuruyur.
+//      Uyumsuzlukta export kesilir + note (UAssetAPI "robust fail-safe").
 //   4) Asla throw etmez: truncation -> partial + error/notes.
 // ----------------------------------------------------------------------------
 
@@ -50,8 +55,16 @@ import type {
   UassetExportEntry,
   UassetImportEntry,
   UassetPropNode,
+  UsmapInfo,
 } from "./types";
 import { walkKismet } from "./kismet";
+import {
+  buildSchemaIndex,
+  readSoftObjectPathList,
+  walkUnversionedProps,
+  type UnvCur,
+  type UnvCtx,
+} from "./unversioned";
 
 // --- sabitler ---------------------------------------------------------------
 
@@ -228,6 +241,8 @@ interface Summary {
   exportOffset: number;
   importCount: number;
   importOffset: number;
+  softPathCount: number;
+  softPathOffset: number;
   engineVersion: string;
   unversioned: boolean;
 }
@@ -329,7 +344,13 @@ function readSummary(buf: Buffer): { s: Summary; notes: string[] } | null {
   p += 4;
   const nameOffset = buf.readInt32LE(p);
   p += 4;
-  if (ue5 !== undefined && ue5 >= UE5_SOFTOBJECTPATH_LIST) p += 8; // SoftObjectPathsCount/Offset
+  let softPathCount = 0;
+  let softPathOffset = 0;
+  if (ue5 !== undefined && ue5 >= UE5_SOFTOBJECTPATH_LIST) {
+    softPathCount = buf.readInt32LE(p);
+    softPathOffset = buf.readInt32LE(p + 4);
+    p += 8; // SoftObjectPathsCount/Offset
+  }
   const headerBound = Math.min(totalHeaderSize > 0 ? totalHeaderSize : buf.length, buf.length);
   if (p >= headerBound) return null;
   const variant = resolveSummaryVariant(buf, p, nameOffset);
@@ -363,6 +384,8 @@ function readSummary(buf: Buffer): { s: Summary; notes: string[] } | null {
       exportOffset,
       importCount,
       importOffset,
+      softPathCount,
+      softPathOffset,
       engineVersion,
       unversioned,
     },
@@ -1050,14 +1073,16 @@ function readTagListClean(ctx: WalkCtx, c: Cur, end: number, depth: number): Uas
 
 // --- ana giris ---------------------------------------------------------------
 
-export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
+export function parseUassetDeepInfo(buf: Buffer, mappings?: UsmapInfo): UassetDeepInfo | null {
   const notes: string[] = [];
   const sum = readSummary(buf);
   if (!sum) return null;
   const s = sum.s;
   notes.push(...sum.notes);
-  if (s.unversioned) {
-    notes.push("unversioned asset (PKG_UnversionedProperties): property yuruyusu desteklenmez (.usmap gerekir)");
+  // 0.7.3: unversioned + gecerli usmap -> schema yuruyusu; yoksa durust not
+  const usmapOk = mappings !== undefined && mappings.valid && mappings.structs.length > 0;
+  if (s.unversioned && !usmapOk) {
+    notes.push("unversioned asset (PKG_UnversionedProperties): .usmap bulunamadi - property yuruyusu atlandi (yalnizca Kismet denenir)");
   }
   const names: string[] = [];
   const nameOk = readNameTable(buf, s.nameOffset, s.nameCount, names, s.legacy <= -8);
@@ -1101,6 +1126,24 @@ export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
     hasExt,
   };
   let truncated = false;
+  // 0.7.3: unversioned schema yuruyusu baglami (usmap gecerliyse kurulur)
+  let unvCtx: UnvCtx | null = null;
+  if (s.unversioned && usmapOk && mappings) {
+    const softPaths = readSoftObjectPathList(buf, s.softPathCount, s.softPathOffset, names, s.ue5, notes);
+    unvCtx = {
+      buf,
+      names,
+      imports: imp.imports,
+      exports: exp.exports,
+      schemas: buildSchemaIndex(mappings),
+      ue5: s.ue5,
+      softPaths,
+      totalProps: { n: 0 },
+      notes: [],
+      unversionedRuns: { n: 0 },
+    };
+    notes.push(`unversioned property yuruyusu aktif (.usmap v${mappings.version}, ${mappings.structs.length} struct sema)`);
+  }
   // 0.7.2: Kismet bytecode baglami (fn/pkg cozuculer names + import/export uzerinden)
   const kctx = {
     ue4: s.ue4,
@@ -1150,13 +1193,39 @@ export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
     if (e.size <= 0 || e.size > 64 * 1024 * 1024) continue;
     const c: Cur = { buf, p: e.offset, end: Math.min(e.offset + e.size, buf.length) };
     if (s.unversioned) {
-      e.note = e.note ? `${e.note}; unversioned` : "unversioned";
-      e.propCount = 0;
-      // 0.7.2: unversioned'da property yuruyusu yok ama Kismet bytecode
-      // surum-bagimsizdir - script yuruyusu yine denenir
-      if (KISMET_CLASS_GATES.has(e.className)) {
-        const next = tryKismet(e, c.p);
-        void next;
+      // 0.7.3: usmap semasi varsa schema tabanli property yuruyusu yap
+      if (unvCtx) {
+        const schemaName = e.className;
+        const hasSchema = unvCtx.schemas.byName.has(schemaName) || unvCtx.schemas.byName.has(e.superName ?? "");
+        if (!hasSchema) {
+          e.note = e.note ? `${e.note}; sema yok (${schemaName})` : `sema yok (${schemaName})`;
+        } else {
+          const uc: UnvCur = { buf, p: e.offset, end: Math.min(e.offset + e.size, buf.length) };
+          unvCtx.unversionedRuns.n++;
+          const props = walkUnversionedProps(unvCtx, uc, schemaName, 0);
+          if (props && props.length > 0) {
+            e.props = props;
+            e.propCount = props.length;
+          } else {
+            e.propCount = 0;
+          }
+          // Kismet bytecode: property yuruyusunden SONRA konum (StructExport
+          // sirasi: property bag + i32 iCodeSize + i32 storageSize + storage)
+          tryKismet(e, uc.p);
+          if (props === null) {
+            e.note = e.note ? `${e.note}; kisim` : "kisim";
+            truncated = true;
+          }
+        }
+      } else {
+        e.note = e.note ? `${e.note}; unversioned` : "unversioned";
+        e.propCount = 0;
+        // 0.7.2: usmap yoksa property yuruyusu yok ama Kismet bytecode
+        // surum-bagimsizdir - script yuruyusu yine denenir
+        if (KISMET_CLASS_GATES.has(e.className)) {
+          const next = tryKismet(e, c.p);
+          void next;
+        }
       }
       continue;
     }
@@ -1170,6 +1239,16 @@ export function parseUassetDeepInfo(buf: Buffer): UassetDeepInfo | null {
     }
   }
   if (truncated) notes.push("bazi export'lar tam cozulemedi (payload uyumsuzluklari kesildi)");
+  // 0.7.3: unversioned yuruyusu notlarini ana listeye birlestir (kepenkli)
+  if (unvCtx) {
+    if (unvCtx.unversionedRuns.n > 0) {
+      notes.push(`unversioned yuruyusu ${unvCtx.unversionedRuns.n} export'a uygulandi`);
+    }
+    if (unvCtx.notes.length > 0) {
+      notes.push(...unvCtx.notes.slice(0, 32));
+      if (unvCtx.notes.length > 32) notes.push(`(+${unvCtx.notes.length - 32} unversioned notu kesildi)`);
+    }
+  }
   const info: UassetDeepInfo = {
     kind: "uasset",
     valid: true,

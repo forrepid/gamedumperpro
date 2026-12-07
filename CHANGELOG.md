@@ -1,6 +1,93 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.3] — 2026-12-07
+
+### Eklendi — D-3 "ileri vade" tamamlandı: unversioned .uasset property yürüyüşü (.usmap schema)
+
+**Neden:** 6-depo entegrasyonunun (0.7.0-0.7.2) son açık maddesi: D-3'te
+"unversioned property yürüyüşü ileri vade" olarak not edilen schema tabanlı
+okuma. Son işlem denetimi: 0.7.2'de .usmap seması yalnızca görüntüleniyordu;
+unversioned asset'lerde property listesi boş kalıyordu (notes: ".usmap gerekir").
+
+**Referans doğrulaması (upstream master, birebir):** UAssetAPI
+`Unversioned/FUnversionedHeader.cs` (+ Epic `UnversionedPropertySerialization.cpp`
+bağlantısı), `Unversioned/FFragment.cs` (16-bit pack alanları),
+`MainSerializer.cs` Read() unversioned kolu (fragment ilerletme + practicing-index
+super sema yürüyüşü + zero maske), `PropertyTypes/` tip-başına değer formatları
+(BoolPropertyData ReadBooleanByte, BytePropertyData usmap-enum→FName/yoksa-1B,
+MapPropertyData numKeysToRemove+entries, OptionalPropertyData ReadBooleanInt,
+SoftObjectPropertyData FString, StructPropertyData ReadNTPL/custom,
+ArrayPropertyData unversioned struct elemanları, FieldPathPropertyData→FFieldPath,
+TextPropertyData modern FTextHistory), `ExportTypes/Export.cs`
+GetClassTypeForAncestry (schema adı = ClassIndex çözümü), `Unversioned/Usmap.cs`
+GetSchemaFromName.
+
+**Web platformu (sıfır-bağımlılık TS; kod kopyalama yok, format davranışı
+referans):**
+
+- **`src/lib/analysis/unversioned.ts` (YENİ modül):** FUnversionedHeader okuyucu
+  (16-bit fragment akışı: skip[6:0] | hasZeroes[7] | isLast[8] | valueNum[15:9];
+  zero maske 1B/2B/4n-B, LSB-first) + schema tabanlı property yürüyüşü:
+  - Fragment ilerletme birebir: `while (propIndex > frag.LastNum) sonraki-fragman`;
+    practicing-index schema.PropCount'u aşarsa super semaya iner (ziyaret seti +
+    döngü koruması).
+  - Zero maske biti 1 → property "(sifir)" değerli, VERİ TÜKETMEZ (InitializeZero
+    semantiği).
+  - Değer okuyucular (tag yok): Bool(1B), Int8/16/32/64 + UInt16/32/64,
+    Float/Double, Byte (usmap enum → FName; yoksa 1B), Enum/Name (FName),
+    Str/Utf8/Ansi (FString), Object/Weak/Lazy/Asset/Interface/Class (i32 pkg),
+    SoftObject (FString), Delegate (pkg+FName), Multicast (count + çiftler),
+    FieldPath (i32 count + FName'ler + i32 owner), Text (modern FTextHistory:
+    None/Base/StringTable/RawText/OrderedFormat/ArgumentFormat/Transform/AsNumber;
+    FFormatArgumentValue byte-tipli), Optional (i32 bayrak + inner),
+    Array/Set (i32 count; struct elemanlarda HER eleman kendi header'ı),
+    Map (numKeysToRemove + entries).
+  - Özel struct formatları (HasCustomStructSerialization kapsamı): Vector,
+    Vector2D/2f/4/4f, Rotator, Quat, Plane, Matrix, LinearColor, TwoVectors,
+    Box (min+max+1B), Color (i32→#RRGGBBAA), Guid, DateTime/Timespan (i64),
+    FrameNumber, FrameRate, IntPoint, IntVector, IntVector4, FloatRange,
+    DoubleRange, Int32Range + FSoftObjectPath (index/FName+FName+FString formları).
+  - Kepenler + asla-throw: header 4096 fragment, bag 5000 prop, toplam 200k,
+    derinlik 12, array 4096 gösterim, map 2048, text argüman 64.
+- **`ueasset.ts`:** `parseUassetDeepInfo(buf, mappings?)` opsiyonel usmap
+  parametresi; özet SoftObjectPathsCount/Offset alanları artık yakalanır +
+  SoftObjectPathList okuyucu (UE5.1+ TopLevelAssetPath = 2 FName formu dahil);
+  unversioned export'larda schema yürüyüşü + sonrasında Kismet denemesi;
+  schema adı = export className (ClassIndex çözümü, UAssetAPI birebir);
+  usmap yoksa 0.7.2 davranışı aynen (dürüst not + yalnızca Kismet).
+- **`assetdeep` route:** kardes .usmap eşleştirme — `?usmap=<id>` açık seçim /
+  aynı parentId (klasör grubu) içinde en son geçerli usmap / parent'sız
+  yüklemede en son geçerli usmap (yanıt `usmap` meta alanı: explicit/sibling/
+  recent); `?meta=1` hızlı uç nokta (unversioned bayrağı + eşleşme, tam ağaç
+  parse edilmez).
+- **UI (analyzer.tsx AssetDeepTab):** unversioned + usmap eşleşmesinde teal
+  rozet (".usmap eşleşti: <dosya> (N struct)"); eşleşmezse amber rozet
+  ("unversioned: .usmap bulunamadı"); eşleşme varsa özet 48-export kepenkini
+  aşan TAM property ağacı arka planda getirilir ve listeye uygulanır.
+
+**Doğrulama:**
+
+- `scripts/verify-unversioned.ts` (YENİ): sentetik unversioned uasset (UE5.3,
+  PKG_UnversionedProperties) + usmap v0 üretici; **30 PASS / 0 FAIL**:
+  - Test 1: fragment akışı + zero maske (Score sifir) + Vector özel struct +
+    Array(Str) + Byte + FName + değer birebir (7 prop).
+  - Test 2: usmap yok → dürüst not + yürüyüş yok + Kismet yine denenir.
+  - Test 3: tag'li paket + usmap verilse bile davranış değişmez (regresyon).
+  - Test 4: super sema zinciri (BP_Child_C → BP_Parent_C practicing-index).
+- Regresyon: `verify-kismet-usmap.ts` 38 PASS / 0 FAIL (dokunulmadı).
+- `bun run lint` temiz; `bunx tsc --noEmit` yeni dosyalarda 0 hata
+  (baseline: astc.ts/pattern.ts/analyzer.tsx:2093 gibi önceden var olanlar).
+- Canlı API doğrulama: BP_Test.uasset + mappings.usmap yükleme →
+  `?meta=1` {unversioned:true, usmap:"recent", 2 struct}; tam `assetdeep`
+  7 prop birebir (Health 75.5, Name "oyuncu", Position "(1.5, 2.5, 3.5)",
+  Tags[2], Score "(sifir)", Flag 7).
+
+**CAPABILITIES:** yeni 1.37 bölümü; 2.4-D tablosunda D-3 "TAMAMLANDI 0.7.0 +
+0.7.2 faz 2/3 + 0.7.3 faz 4 (unversioned schema yürüyüşü)"; README sürüm
+satırı 0.7.3. 6-depo entegrasyonunda (D-1..D-6) açık kalan tek madde:
+D-4 faz 3 WebGL mesh önizleme (ayrı planlama - bkz. CAPABILITIES 2.4-D D-4).
+
 ## [0.7.2] — 2026-12-07
 
 ### Eklendi — D-2 faz 2 (Zydis vendoring + `--asm`) + D-3 faz 2/3 (Kismet bytecode + .usmap sema)

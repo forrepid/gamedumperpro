@@ -5644,17 +5644,62 @@ function PropNodeView({ node, depth }: { node: UassetPropNode; depth: number }) 
 function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<AnalysisResultShape["assetDeep"]> }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  // 0.7.3: usmap eslesme metasi (unversioned yuruyusu durumu)
+  const [usmapMeta, setUsmapMeta] = useState<{
+    unversioned: boolean;
+    usmap: { id: string; fileName: string; matched: string } | null;
+    usmapStructs: number;
+  } | null>(null);
 
+  useEffect(() => {
+    let alive = true;
+    fetch(`/api/uploads/${uploadId}/assetdeep?meta=1`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j?.ok) {
+          setUsmapMeta({ unversioned: j.unversioned === true, usmap: j.usmap ?? null, usmapStructs: j.usmapStructs ?? 0 });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [uploadId]);
+
+  // 0.7.3: unversioned + usmap eslesti -> ozet 48-export kepenkini asan tam
+  // agaci getir (ozet yukleme aninda, usmap'siz hesaplandigi icin prop'lar bos)
+  const [fullData, setFullData] = useState<{
+    exports: NonNullable<AnalysisResultShape["assetDeep"]>["exports"];
+    notes: string[];
+  } | null>(null);
+  useEffect(() => {
+    if (!usmapMeta?.unversioned || !usmapMeta.usmap) return;
+    let alive = true;
+    fetch(`/api/uploads/${uploadId}/assetdeep`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive && j?.ok && Array.isArray(j.info?.exports)) {
+          setFullData({ exports: j.info.exports, notes: Array.isArray(j.info.notes) ? j.info.notes : [] });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [uploadId, usmapMeta]);
+
+  const baseExports = fullData?.exports ?? deep.exports;
+  const shownNotes = fullData?.notes ?? deep.notes;
   const ql = q.toLowerCase();
   const exports = ql
-    ? deep.exports.filter(
+    ? baseExports.filter(
         (e) =>
           e.name.toLowerCase().includes(ql) ||
           e.className.toLowerCase().includes(ql) ||
           (e.props ?? []).some((pr) => pr.name.toLowerCase().includes(ql)) ||
           (e.kismet ? e.kismet.calls.some((cn) => cn.toLowerCase().includes(ql)) : false),
       )
-    : deep.exports;
+    : baseExports;
 
   return (
     <div className="space-y-3">
@@ -5677,6 +5722,16 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
             JSON indir
           </Button>
         </a>
+        {usmapMeta?.unversioned &&
+          (usmapMeta.usmap ? (
+            <Badge variant="outline" className="border-teal-500/40 bg-teal-500/10 px-1 py-0 text-[9px] text-teal-300">
+              .usmap eslesti: {usmapMeta.usmap.fileName} ({usmapMeta.usmapStructs} struct)
+            </Badge>
+          ) : (
+            <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 px-1 py-0 text-[9px] text-amber-300">
+              unversioned: .usmap bulunamadi
+            </Badge>
+          ))}
         <span className="text-[11px] text-zinc-500">{exports.length} export listelendi</span>
       </div>
       <div className="max-h-[440px] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/60 scrollbar-thin">
@@ -5757,8 +5812,8 @@ function AssetDeepTab({ uploadId, deep }: { uploadId: string; deep: NonNullable<
         ))}
         {exports.length === 0 && <div className="p-4 text-xs text-zinc-500">Eslesme yok</div>}
       </div>
-      {deep.notes.length > 0 && (
-        <div className="text-[11px] text-zinc-500">Notlar: {deep.notes.join(" · ")}</div>
+      {shownNotes.length > 0 && (
+        <div className="text-[11px] text-zinc-500">Notlar: {shownNotes.join(" · ")}</div>
       )}
     </div>
   );
