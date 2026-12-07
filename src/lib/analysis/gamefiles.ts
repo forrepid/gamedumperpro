@@ -30,6 +30,7 @@ import type {
   PakFileInfo,
   PakEntryInfo,
   UtocInfo,
+  UtocPackageRef,
   UassetInfo,
   MachoInfo,
   MachoArch,
@@ -223,55 +224,191 @@ const CHUNK_TYPES: Record<number, string> = {
   255: "EditorOnly",
 };
 
+// 0.7.1 D-4 faz 4: IoStore .utoc derin cozumleme
+// Kaynak/teyit: UE5 FIoStoreTocResource duzeni (CUE4Parse/FModel davranis referansi;
+// GPL-3 kod kopyalamasi YOK, format bilgisi):
+//   Header (220 B alanli): Magic'UTOC', Version i32@4, TocHeaderSize@8,
+//   TocEntryCount@12, TocCompressedBlockEntryCount@16, TocCompressedBlockEntrySize u8@20,
+//   PartitionSize i64@24, PartitionCount u8@32, CompressionMethodNameCount u8@33,
+//   CompressionBlockSize u32@36, EncryptionKeyGuid @40..56, bEncryptedIndex u8@56,
+//   bIndexed u8@57.
+//   TocEntries: ChunkId 12B + Flags u8 + Offset u32 + Size u32 = 21 B/girdi (paketlenmis).
+//   Sonra blok girdileri (blockEntrySize B, tipik 4), sikistirma adlari (32 B/ad),
+//   v3 + bIndexed ise dizin indexi: {HeaderSize u32, EntryCount u32, DirectoryIndexOffset i32}
+//   + 12 B girdiler {NameOffset u32, ChunkIdIndex u32, NextEntryIndex u32} + ad tamponu.
 function parseUtoc(buf: Buffer, notes: string[]): UtocInfo | null {
-  // FIoStoreTocResourceHeader: Magic 4B ("UTOC"), Version 4B, TocHeaderSize 4B,
-  // TocEntryCount 4B, TocCompressedBlockEntryCount 4B, TocCompressedBlockEntrySize 4B,
-  // PartitionSize 8B, PartitionCount 4B, CompressionMethodNameCount 4B,
-  // CompressionBlockSize 4B, Reserved.., EncryptionKeyGuid 16B, bEncryptedIndex 1B
   if (buf.length < 64) return null;
   if (buf.subarray(0, 4).toString("latin1") !== "UTOC") return null;
   const version = buf.readInt32LE(4);
   const tocHeaderSize = buf.readInt32LE(8);
   const entryCount = buf.readInt32LE(12);
   const blockEntryCount = buf.readInt32LE(16);
-  const partitions = buf.readInt32LE(28);
-  const compCount = buf.readInt32LE(32);
+  const blockEntrySize = buf[20] || 4;
+  const partitionSize = Number(buf.readBigInt64LE(24));
+  const partitionCount = buf[32];
+  const compNameCount = buf[33];
+  const compressionBlockSize = buf.readUInt32LE(36);
+  const encryptedIndex = buf[56] === 1;
+  const indexed = buf[57] === 1 || version >= 3;
+
+  // akil sagliklari
+  const saneEntryCount = entryCount >= 0 && entryCount <= 5_000_000;
+  const saneBlockEntryCount = blockEntryCount >= 0 && blockEntryCount <= 10_000_000;
+  if (!saneEntryCount || !saneBlockEntryCount) {
+    notes.push(`UTOC v${version}: alan sayilari siral disi (entry=${entryCount}, block=${blockEntryCount}) - yuzeyel cozumleme`);
+  }
+
+  const entryBase = tocHeaderSize > 0 && tocHeaderSize < buf.length ? tocHeaderSize : 64;
 
   const info: UtocInfo = {
     version,
     tocHeaderSize,
     entryCount,
     blockEntryCount,
+    blockEntrySize,
+    compressionBlockSize,
+    partitionSize,
+    partitions: partitionCount,
+    encryptedIndex,
+    indexed,
     compressionMethods: [],
-    partitions,
     entries: [],
   };
-  const entryBase = Math.max(tocHeaderSize, 64);
-  // isimler entries + compressed block entries SONRASINDA (FIoStoreTocResource layout)
-  const namesBase = entryBase + Math.max(0, entryCount) * 20 + Math.max(0, blockEntryCount) * 4;
-  for (let c = 0; c < Math.min(compCount, 8); c++) {
-    const base = namesBase + c * 32;
-    if (base + 32 <= buf.length) {
-      info.compressionMethods.push(buf.subarray(base, base + 32).toString("latin1").replace(/\0+$/, ""));
+
+  const chunkCensus = new Map<number, number>();
+
+  if (saneEntryCount && saneBlockEntryCount) {
+    // girdiler: 21 B (ChunkId 12 + Flags 1 + Offset u32 + Size u32)
+    const cap = Math.min(entryCount, 400);
+    const censusCap = Math.min(entryCount, 2_000_000);
+    for (let i = 0; i < censusCap; i++) {
+      const rec = entryBase + i * 21;
+      if (rec + 21 > buf.length) {
+        if (i < cap) notes.push(`UTOC girdi ${i}: dosya siniri (dosya bozuk/kesik)`);
+        break;
+      }
+      const chunkTypeByte = buf[rec + 11];
+      chunkCensus.set(chunkTypeByte, (chunkCensus.get(chunkTypeByte) ?? 0) + 1);
+      if (i < cap) {
+        const chunkId = buf.subarray(rec, rec + 12).toString("hex");
+        const offset = buf.readUInt32LE(rec + 13);
+        const size = buf.readUInt32LE(rec + 17);
+        info.entries.push({
+          chunkId,
+          chunkType: CHUNK_TYPES[chunkTypeByte] ?? `0x${chunkTypeByte.toString(16)}`,
+          offset,
+          size,
+        });
+      }
+    }
+
+    // sikistirma yontem adlari: girdiler + blok girdileri SONRASI
+    const namesBase = entryBase + entryCount * 21 + blockEntryCount * blockEntrySize;
+    for (let c = 0; c < Math.min(compNameCount, 8); c++) {
+      const base = namesBase + c * 32;
+      if (base + 32 <= buf.length) {
+        info.compressionMethods.push(buf.subarray(base, base + 32).toString("latin1").replace(/\0+$/, ""));
+      }
+    }
+
+    // dizin indexi (UE5.1+, bIndexed / v3): paket adlari -> chunk kimlikleri
+    const dirBase = namesBase + compNameCount * 32;
+    if (indexed && dirBase + 12 <= buf.length) {
+      try {
+        const dirHeaderSize = buf.readUInt32LE(dirBase);
+        const dirEntryCount = buf.readUInt32LE(dirBase + 4);
+        const dirOffset = buf.readInt32LE(dirBase + 8);
+        const saneDirEntryCount = dirEntryCount > 0 && dirEntryCount <= 4_000_000;
+        if (saneDirEntryCount) {
+          // girdi tablosu: baslik sonrasi (HeaderSize makul ise onu kullan)
+          let entriesBase = dirBase + 12;
+          if (dirHeaderSize >= 8 && dirHeaderSize <= 64) entriesBase = dirBase + dirHeaderSize;
+          else if (dirOffset > 0 && dirOffset < 4096) entriesBase = dirBase + dirOffset;
+          const namesStart = entriesBase + dirEntryCount * 12;
+          if (namesStart <= buf.length) {
+            let fileCount = 0;
+            let dirCount = 0;
+            const packages: UtocPackageRef[] = [];
+            const capPkg = 400;
+            for (let i = 0; i < Math.min(dirEntryCount, 400_000); i++) {
+              const e = entriesBase + i * 12;
+              if (e + 12 > buf.length) break;
+              const nameOffset = buf.readUInt32LE(e);
+              const chunkIdIndex = buf.readUInt32LE(e + 4);
+              const isDir = chunkIdIndex === 0xffffffff;
+              if (isDir) {
+                dirCount++;
+                continue;
+              }
+              fileCount++;
+              if (packages.length >= capPkg) continue;
+              // ad: tampon icinde null-terminated
+              const np = namesStart + nameOffset;
+              if (np >= buf.length) continue;
+              let ne = np;
+              while (ne < buf.length && buf[ne] !== 0 && ne - np < 512) ne++;
+              const name = buf.subarray(np, ne).toString("latin1");
+              if (!name) continue;
+              const te = chunkIdIndex < Math.min(info.entries.length, entryCount) ? info.entries[chunkIdIndex] : undefined;
+              packages.push({
+                name,
+                chunkId: te
+                  ? te.chunkId
+                  : chunkIdIndex < entryCount && entryBase + chunkIdIndex * 21 + 12 <= buf.length
+                    ? buf.subarray(entryBase + chunkIdIndex * 21, entryBase + chunkIdIndex * 21 + 12).toString("hex")
+                    : "-",
+                chunkType: te ? te.chunkType : "PackageData",
+                offset: te ? te.offset : 0,
+                size: te ? te.size : 0,
+              });
+            }
+            info.packageCount = fileCount;
+            info.dirCount = dirCount;
+            info.packages = packages;
+            info.dirIndexNote = `dizin indexi v${version}: ${fileCount.toLocaleString("tr-TR")} paket adi / ${dirCount.toLocaleString("tr-TR")} klasor`;
+            notes.push(`UTOC dizin indexi cozuldu: ${fileCount.toLocaleString("tr-TR")} paket adi, ${dirCount.toLocaleString("tr-TR")} klasor kaydi`);
+          } else {
+            info.dirIndexNote = "dizin indexi ad tamponu dosya siniri asiyor";
+          }
+        } else {
+          info.dirIndexNote = `dizin indexi girdi sayisi siral disi (${dirEntryCount.toLocaleString("tr-TR")})`;
+        }
+      } catch {
+        info.dirIndexNote = "dizin indexi cozumleme hatasi";
+      }
+    } else if (!indexed) {
+      notes.push("UTOC bIndexed bayragi kapali: paket adlari yok (yalnizca chunk kimlikleri)");
     }
   }
-  for (let i = 0; i < Math.min(entryCount, 400); i++) {
-    const rec = entryBase + i * 20; // ChunkId 12 + Offset u32 + Size u32
-    if (rec + 20 > buf.length) break;
-    const chunkId = buf.subarray(rec, rec + 12).toString("hex");
-    const offset = buf.readUInt32LE(rec + 12);
-    const size = buf.readUInt32LE(rec + 14 + 2); // 12+4=16 -> offset@12, size@16
-    const chunkTypeByte = buf[rec + 11]; // ChunkId son byte = ChunkType
-    info.entries.push({
-      chunkId,
-      chunkType: CHUNK_TYPES[chunkTypeByte] ?? `0x${chunkTypeByte.toString(16)}`,
-      offset,
-      size,
-    });
+
+  // tip sayim tablosu
+  if (chunkCensus.size > 0) {
+    info.chunkCensus = Array.from(chunkCensus.entries())
+      .map(([t, n]) => ({ type: CHUNK_TYPES[t] ?? `0x${t.toString(16)}`, count: n }))
+      .sort((a, b) => b.count - a.count);
   }
-  notes.push(`UTOC v${version}: ${entryCount} chunk, ${blockEntryCount} sikisik blok, ${partitions} partition`);
-  notes.push("UCAS veri konteyneri toc offsetleriyle eslenir; acma icin ZenTools/UnrealPak kullanin");
+
+  const totalData = info.entries.reduce((acc, e) => acc + e.size, 0);
+  notes.push(
+    `UTOC v${version}: ${entryCount.toLocaleString("tr-TR")} chunk, ${blockEntryCount.toLocaleString("tr-TR")} sikistik blok` +
+      (partitionSize > 0 ? `, partition ${formatBytesUi(partitionSize)}` : "") +
+      (totalData > 0 ? `, gorunen veri ${formatBytesUi(totalData)}` : ""),
+  );
+  if (encryptedIndex) notes.push("index sifreli bayragi setli (kapsam sifrelemesi .ucas duzeyinde)");
+  notes.push("UCAS veri konteyneri toc offsetleriyle eslenir; Oodle blok acma platform siniri");
   return info;
+}
+
+function formatBytesUi(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v.toFixed(v >= 10 || u === 0 ? 0 : 1)} ${units[u]}`;
 }
 
 // ---------------------------------------------------------------------------

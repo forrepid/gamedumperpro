@@ -2,7 +2,7 @@
 
 İkili dosya / bellek / oyun dosyası analiz platformu: **C++ motoru** (CLI + gömülü web sunucu) ve **Next.js 16 web arayüzü**. Dumper-7, Il2CppDumper, UnrealCEDumper ve MemProcFS'ten esinlenmiştir; Unreal (UE4/UE5) ve Unity (IL2CPP) oyunlarının analizini, SDK üretimini, bellek incelemesini ve save düzenlemeyi tek yerde toplar.
 
-> Sürüm: **0.7.0** — değişiklikler için [CHANGELOG.md](CHANGELOG.md)
+> Sürüm: **0.7.1** — değişiklikler için [CHANGELOG.md](CHANGELOG.md)
 
 ---
 

@@ -67,7 +67,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { tokenizeCodeLine, type HighlightState } from "@/lib/highlight";
 import { DATA_TYPE_GROUPS, resolveDataType, type DataType } from "@/lib/analysis/hex";
-import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo, UassetPropNode } from "@/lib/analysis/types";
+import type { ExtractorId, ExtractorsInfo, GameFilesInfo, Il2CppBinaryInfo, MemInfo, UassetPropNode, UtocInfo } from "@/lib/analysis/types";
 import { demystifyAnalysisError } from "@/lib/analysis/crashlog";
 import type { CallGraphData, CallGraphNode, FlowStep } from "@/lib/analysis/callgraph";
 import CodegenTab from "@/components/codegen-tab";
@@ -2776,9 +2776,21 @@ function Th({ children }: { children?: React.ReactNode }) {
   return <th className="px-3 py-2 font-medium">{children}</th>;
 }
 
-function Td({ children, mono, className }: { children?: React.ReactNode; mono?: boolean; className?: string }) {
+function Td({
+  children,
+  mono,
+  className,
+  colSpan,
+}: {
+  children?: React.ReactNode;
+  mono?: boolean;
+  className?: string;
+  colSpan?: number;
+}) {
   return (
-    <td className={`px-3 py-1.5 ${mono ? "font-mono text-[11px]" : ""} ${className ?? ""}`}>{children}</td>
+    <td colSpan={colSpan} className={`px-3 py-1.5 ${mono ? "font-mono text-[11px]" : ""} ${className ?? ""}`}>
+      {children}
+    </td>
   );
 }
 
@@ -4028,6 +4040,21 @@ function GameFilesTab({ gameFiles, uploadId }: { gameFiles: GameFilesInfo; uploa
             <MiniStat label="Partisyon" value={String(utoc.partitions)} />
             <MiniStat label="TOC baslik" value={hex(utoc.tocHeaderSize)} />
           </div>
+          {(utoc.encryptedIndex || utoc.indexed) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {utoc.encryptedIndex && (
+                <Badge className="bg-red-500/15 text-red-300 ring-1 ring-red-500/40">index sifreli</Badge>
+              )}
+              {utoc.indexed && (
+                <Badge className="bg-sky-600/15 text-[10px] text-sky-300 ring-1 ring-sky-600/40">bIndexed</Badge>
+              )}
+              {utoc.compressionBlockSize ? (
+                <Badge variant="outline" className="border-zinc-700 text-[10px] text-zinc-400">
+                  blok {formatBytes(utoc.compressionBlockSize)}
+                </Badge>
+              ) : null}
+            </div>
+          )}
           {utoc.compressionMethods.filter(Boolean).length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs text-zinc-500">Sikistirma:</span>
@@ -4038,6 +4065,25 @@ function GameFilesTab({ gameFiles, uploadId }: { gameFiles: GameFilesInfo; uploa
               ))}
             </div>
           )}
+          {utoc.chunkCensus && utoc.chunkCensus.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs text-zinc-500">Chunk tipleri:</span>
+              {utoc.chunkCensus.slice(0, 7).map((c) => (
+                <Badge key={c.type} variant="outline" className="border-zinc-700 text-[10px] text-zinc-400">
+                  {c.type}: {c.count.toLocaleString("tr-TR")}
+                </Badge>
+              ))}
+            </div>
+          )}
+
+          {/* 0.7.1 D-4 faz 4: dizin indexi - paket adlari */}
+          {utoc.packages && utoc.packages.length > 0 && (
+            <UtocPackagePanel utoc={utoc} />
+          )}
+          {utoc.dirIndexNote && !utoc.packages && (
+            <p className="text-[11px] leading-relaxed text-zinc-500">{utoc.dirIndexNote}</p>
+          )}
+
           <div>
             <p className="mb-2 text-xs font-medium text-zinc-400">Chunk kayitlari (ilk {utoc.entries.length})</p>
             <div className="max-h-96 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
@@ -4066,6 +4112,9 @@ function GameFilesTab({ gameFiles, uploadId }: { gameFiles: GameFilesInfo; uploa
                 </tbody>
               </table>
             </div>
+            {utoc.entryCount > utoc.entries.length && (
+              <p className="mt-1 text-[10px] text-zinc-500">+{utoc.entryCount - utoc.entries.length} kayit gizlendi</p>
+            )}
           </div>
         </>
       )}
@@ -4193,6 +4242,97 @@ interface PakIndexShape {
   dirs: { name: string; first: number; count: number }[];
   notes: string[];
   error?: string;
+}
+
+// 0.7.1 D-4 faz 4: IoStore .utoc dizin indexi paket adlari paneli (arama + JSON indirme)
+function UtocPackagePanel({ utoc }: { utoc: UtocInfo }) {
+  const [query, setQuery] = useState("");
+  const packages = utoc.packages ?? [];
+  const q = query.trim().toLocaleLowerCase("tr-TR");
+  const filtered = q
+    ? packages.filter((p) => p.name.toLocaleLowerCase("tr-TR").includes(q) || p.chunkId.includes(q))
+    : packages;
+
+  const downloadJson = () => {
+    const payload = {
+      version: utoc.version,
+      entryCount: utoc.entryCount,
+      packageCount: utoc.packageCount,
+      dirCount: utoc.dirCount,
+      compressionMethods: utoc.compressionMethods,
+      packages,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "utoc-packages.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-medium text-zinc-400">
+          Paket adlari (dizin indexi{" "}
+          {utoc.packageCount !== undefined
+            ? `- ${utoc.packageCount.toLocaleString("tr-TR")} paket / ${utoc.dirCount?.toLocaleString("tr-TR") ?? "0"} klasor`
+            : ""}
+          )
+        </p>
+        <Button variant="outline" size="sm" className="h-7 border-zinc-700 px-2 text-[10px] text-zinc-300" onClick={downloadJson}>
+          JSON indir
+        </Button>
+      </div>
+      <Input
+        placeholder="paket adi veya chunk id ara..."
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        className="mb-2 h-8 border-zinc-800 bg-zinc-950/60 text-xs"
+      />
+      <div className="max-h-96 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
+        <table className="w-full min-w-[520px] text-left text-xs">
+          <thead className="sticky top-0 bg-zinc-950/90 text-zinc-500">
+            <tr>
+              <Th>Paket</Th>
+              <Th>Tip</Th>
+              <Th>Offset</Th>
+              <Th>Boyut</Th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-800/60">
+            {filtered.map((p, i) => (
+              <tr key={`${p.chunkId}-${i}`} className="text-zinc-300 hover:bg-zinc-800/40">
+                <Td mono>
+                  <span className="break-all">{p.name}</span>
+                </Td>
+                <Td>
+                  <Badge variant="outline" className="border-zinc-700 text-[10px] text-zinc-400">
+                    {p.chunkType}
+                  </Badge>
+                </Td>
+                <Td mono>{hex(p.offset)}</Td>
+                <Td mono>{formatBytes(p.size)}</Td>
+              </tr>
+            ))}
+            {filtered.length === 0 && (
+              <tr>
+                <Td mono className="text-zinc-500" colSpan={4}>
+                  eslesme yok
+                </Td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {utoc.packageCount !== undefined && utoc.packageCount > packages.length && (
+        <p className="mt-1 text-[10px] text-zinc-500">
+          +{utoc.packageCount - packages.length} paket adi gizlendi (JSON ile tam liste)
+        </p>
+      )}
+    </div>
+  );
 }
 
 function PakIndexPanel({ uploadId, encrypted }: { uploadId: string; encrypted: boolean }) {

@@ -393,14 +393,32 @@ export interface PakFileInfo {
   entries: PakEntryInfo[]; // cap 400
 }
 
+export interface UtocPackageRef {
+  name: string;
+  chunkId: string;
+  chunkType: string;
+  offset: number;
+  size: number;
+}
+
 export interface UtocInfo {
   version: number;
   tocHeaderSize: number;
   entryCount: number;
   blockEntryCount: number;
-  compressionMethods: string[];
+  blockEntrySize?: number;
+  compressionBlockSize?: number;
+  partitionSize?: number;
   partitions: number;
+  encryptedIndex?: boolean;
+  indexed?: boolean;
+  compressionMethods: string[];
   entries: { chunkId: string; chunkType: string; offset: number; size: number }[]; // cap 400
+  chunkCensus?: { type: string; count: number }[];
+  packageCount?: number;
+  dirCount?: number;
+  packages?: UtocPackageRef[]; // dizin indexi dosya kayitlari (cap 400)
+  dirIndexNote?: string;
 }
 
 export interface UassetInfo {

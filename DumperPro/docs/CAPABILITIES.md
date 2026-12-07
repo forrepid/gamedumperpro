@@ -856,6 +856,73 @@ icerikleri, akis izi giris->kapanis sirasi, x86 xref ters indeks + sorgu hit.
 Regresyonlar: xref 44/44, cdo/bp/fn PASS. Windows x86 PE'leri gercek
 makinede --graph/--flow ile dogrulanabilir (kullanici adimi).
 
+### 1.35 D-1 faz 2 + D-4 faz 4 (0.7.1): BC7/BC6H/ASTC cozuculer + IoStore derin cozumleme (YENI - TAMAMLANDI)
+
+Oneri havuzu 2.4-D'nin "ileri vade" maddeleri; arastirma dokumani
+`docs/INTEGRATION-RESEARCH.md`.
+
+**D-1 faz 2 - doku cozucu tamamlama (web, sifir-bagimlilik TS):**
+
+- **BC7 cozucu** (`bc7.ts`): tum modlar 0-7 (LSB-first sifir-sayim mod
+  yuruyusu), 2/3 alt-kume partition tablolari (128 desen, 128/129 fix-up
+  isaretleri), P-bit (mod 1 paylasik, digerlerinde endpoint-basina), MSB
+  replikasyonu, rotasyon (R/G/B) + index secim biti (mod 4/5), 2/3/4-bit
+  agirlik tablolari. DDS (DX10 98/99) + KTX (GL_COMPRESSED_RGBA_BPTC_UNORM)
+  hatlarina bagli.
+- **BC6H cozucu** (`bc7.ts`, ayni modul): UF16/SF16 tum modlar 0-13; mod
+  switch govdesi bcdec.h (MIT) switch'inden PROGRAMATIK dokuldu (14 case,
+  220 alan-okuma op'u - elle aktarma hatasi sifir); delta/transform-inverse +
+  unquantize + finish_unquantize (31/64 ve 31/32 olcek) + rygorous half->float.
+  RGBA8 cikis politikasi: 0..1 kepenk (HDR degerler kepenklenir, not ile).
+- **ASTC LDR cozucu** (`astc.ts`): void-extent (LDR uniform renk; F16/HDR ->
+  gri), tum LDR CEM'ler (0,1,4,5,6,8,9,10,12,13; luminance/RGB/RGBA dogrudan,
+  delta, mavi-daralma+takas, base+scale, CEM 10 alfa dogrudan), HDR CEM'ler
+  (2,3,7,11,14,15) -> gri kepenk + sayac; ISE trit/quint kod cozumu (Arm
+  portable yolun birebir portu: 2,2,1,2,1 / 3,2,2 aralikli okuma +
+  trits_of_integer/quints_of_integer tablolari); blok mod tablosu
+  (decode_block_mode_2d portu); partition hash52 + select_partition (1-4
+  bolme, small-block koordinat katlama); agirlik unquantize (12 seviye
+  scrambled->unquant tablosu) + bilinear infill (Arm
+  compute_decimation_info formulu: scale=((1024+tx/2)/(tx-1)), +32>>6);
+  dual-plane (2-bit plane2_component); renk quant seviye secimi
+  (quant_mode_table[10][128]) + 17 renk unquant tablosu; 16-bit
+  interpolasyon -> ust 8-bit u8 cikisi.
+- **Dogrulama**: BC7/BC6H - bcdec.h (MIT) referans C donanimi ile 905/905
+  vektor birebir (BC7 389 tam bayt eslesme; BC6H UF16+SF16 float toleransli
+  = bit-esdeger); ASTC - Arm astc-encoder (Apache-2.0) "none" SIMD derlemesi
+  ile 4x4/5x4/6x6 blok boyutlarinda gradyan+rastgele goruntu 64/64 blok
+  birebir (u8 seviyesinde); DDS DX10->BC7 hatti 393/393 blok birebir.
+- **texture.ts baglama**: decodeTexture switch'e BC7/BC6H/BC6H_SF case'leri
+  + ASTC_WxH default dalı (blok = sabit 16 B); "Doku" sekmesi ayni - PNG
+  onizleme + kanal izolasyonu yeni formatlarda da calisir.
+
+**D-4 faz 4 - IoStore .utoc derin cozumleme (`gamefiles.ts`):**
+
+- **Duzeltme**: TocEntry duzeni 21 B/girdi (ChunkId 12 + Flags 1 + Offset
+  u32@13 + Size u32@17; eski kod 20 B + offset@12 okuyordu - Flags baytini
+  offset'in icine okuyordu).
+- **Header genisletme**: blockEntrySize u8@20, PartitionSize i64@24,
+  PartitionCount u8@32, CompressionMethodNameCount u8@33, CompressionBlockSize
+  u32@36, bEncryptedIndex u8@56, bIndexed u8@57 (eski kod partitions@28 ve
+  compCount@32 okuyordu - alan kaymasi).
+- **Dizin indexi (UE5.1+, v3/bIndexed)**: FIoDirectoryIndexResourceHeader
+  {HeaderSize, EntryCount, DirectoryIndexOffset} + 12 B girdiler
+  {NameOffset, ChunkIdIndex, NextEntryIndex} + ad tamponu; dosya girdileri
+  (ChunkIdIndex != 0xFFFFFFFF) chunk kayitlarina eslenir (ad -> chunkId hex +
+  offset + size); klasor girdileri sayilir; akil-saglik kepenkleri (girdi
+  sayisi <= 4M, ad tamponu siniri) + durust hata notlari.
+- **Chunk tipi sayimi**: tum girdiler yurunur (2M kepenk), tip basina sayim
+  (PackageData/ContainerIndex/InternalPackageData/PackageStoreEntry/...).
+- **UI**: "Oyun Dosyalari" utoc paneli: "index sifreli"/"bIndexed" rozetleri,
+  blok boyutu, chunk tipi sayim rozetleri + **Paket Adlari paneli** (arama +
+  chunk id filtresi + JSON indirme; `UtocPackagePanel`).
+- **Dogrulama**: sentetik v3 fixture (220 B header + 4 girdi + 2 blok + 2
+  sikistirma adi + 6 girdili dizin indexi) - version/bayraklar/sikistirma/
+  census/4 paket adi + 2 klasor birebir; gercek UE5 .utoc dosyalariyla
+  saha dogrulamasi kullaniciya acik (layout empirik).
+
+---
+
 ### 1.34 6-depo entegrasyonu (0.7.0): web sekmeleri + C++ graf/serve genislemesi (YENI - TAMAMLANDI)
 
 Roadmap 2.4-D; arastirma dokumani `docs/INTEGRATION-RESEARCH.md` (6 GitHub
@@ -1077,10 +1144,10 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 
 | # | Depo | Lisans | Plan | Durum |
 |---|---|---|---|---|
-| D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC3/BC4/BC5 + ETC1/ETC2 RGB/RGBA) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0** |
+| D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC2/BC3/BC4/BC5/**BC7/BC6H** + ETC1/ETC2 + **ASTC LDR**) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0 + 0.7.1 faz 2** (bkz. 1.35: BC7/BC6H bcdec-referans 905/905 vektor; ASTC Arm-referans 64/64 blok; HDR CEM gri kepenk) |
 | D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1** (bkz. 1.34: VEX cozum + minimum uzunluk + rel gostergesi; faz 2 C++ vendoring ileri vade) |
 | D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi; unversioned desteklenmez) | **TAMAMLANDI 0.7.0** |
-| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2** (bkz. 1.34: v10/v11 derin dizin indexi + klasor agaci + AES-256-ECB anahtar cozumleme + enc-bayragi ofset duzeltmesi; faz 3 WebGL mesh / faz 4 utoc->ueasset ileri vade) |
+| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; faz 3 WebGL mesh ileri vade) |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
 | D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |
 

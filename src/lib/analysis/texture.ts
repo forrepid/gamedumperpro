@@ -2,8 +2,8 @@
 // DumperPro Online - GPU doku cozucu + PNG gosterici veri modulu
 //
 // Kapsam: DDS / KTX / PVR / ASTC konteyner taramasi + blok-sikistirilmis
-// formatlari (BC1/BC3/BC4/BC5, ETC1, ETC2 RGB/RGBA) yazilimla RGBA'ya cozer
-// + minimal PNG encoder (indirme/onizleme icin).
+// formatlari (BC1/BC2/BC3/BC4/BC5/BC7/BC6H, ETC1, ETC2 RGB/RGBA, ASTC) yazilimla
+// RGBA'ya cozer + minimal PNG encoder (indirme/onizleme icin).
 //
 // Kaynak/teyit: AssetRipper.TextureDecoder (MIT) ve bcdec (MIT) ALGORITMA
 // BILGISI referans (kod kopyalamasi yok): BCn blok yapisi Microsoft BCn
@@ -36,6 +36,8 @@
 // ----------------------------------------------------------------------------
 
 import { deflateSync } from "node:zlib";
+import { decodeBc7Block, decodeBc6hBlock } from "./bc7";
+import { decodeAstcBlock } from "./astc";
 
 // --- tipler -----------------------------------------------------------------
 
@@ -863,6 +865,22 @@ export function decodeTexture(
           }
         return { rgba, width: w, height: h };
       }
+      case "BC7": {
+        const ok = fillBlocks(16, (off, bx, by) => {
+          decodeBc7Block(d, off, rgba, bx * 4, by * 4, w);
+        });
+        if (!ok) return null;
+        return { rgba, width: w, height: h };
+      }
+      case "BC6H":
+      case "BC6H_SF": {
+        // BC6H HDR -> RGBA8 kepenk politikasi (0..1 disi kepenklenir)
+        const ok = fillBlocks(16, (off, bx, by) => {
+          decodeBc6hBlock(d, off, rgba, bx * 4, by * 4, w, info.formatName === "BC6H_SF");
+        });
+        if (!ok) return null;
+        return { rgba, width: w, height: h };
+      }
       case "ETC1":
       case "ETC2_RGB": {
         const tmp = new Uint8Array(64); // 16 piksel RGBA
@@ -912,6 +930,17 @@ export function decodeTexture(
           }
         return { rgba, width: w, height: h };
       }
+      default: {
+        // ASTC ailesi: ASTC_WxH (blok her zaman 16 bayt / 128 bit)
+        if (info.formatName.startsWith("ASTC_")) {
+          const ok = fillBlocks(16, (off, bx, by) => {
+            decodeAstcBlock(d, off, rgba, bx * info.blockW, by * info.blockH, w, info.blockW, info.blockH);
+          });
+          if (!ok) return null;
+          return { rgba, width: w, height: h };
+        }
+        return null;
+      }
       case "RGBA8":
       case "BGRA8": {
         const stride = w * 4;
@@ -933,8 +962,6 @@ export function decodeTexture(
         }
         return { rgba, width: w, height: h };
       }
-      default:
-        return null;
     }
   } catch {
     return null;

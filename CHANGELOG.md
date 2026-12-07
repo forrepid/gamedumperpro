@@ -71,6 +71,55 @@ referans):**
   adimi kapatildi; 1.8'e 0.7.0 sekmeleri eklendi.
 - README surum satiri 0.7.0'a cekildi.
 
+## [0.7.1] — 2026-12-05
+
+### Eklendi — D-1 faz 2 (BC7/BC6H/ASTC cozuculer) + D-4 faz 4 (IoStore .utoc derin cozumleme)
+
+**Neden:** Oneri havuzu 2.4-D'nin acik kalan "ileri vade" maddeleri (6-depo
+entegrasyonunun tamamlanmasi). Son islem denetimi: 0.7.0'da D-1'de yalnizca
+BC1-BC5/ETC cozuculer vardi, D-4'te .utoc yuzeyel parse ediliyordu.
+
+**Web platformu (sifir-bagimlilik TS; tablolar upstream kaynaklardan
+programatik dokuldu, kod kopyalamasi yok):**
+
+- **BC7 cozucu** (`bc7.ts` - yeni modul): tum modlar 0-7; 2/3 alt-kume
+  partition tablolari (128 desen, 128/129 fix-up), P-bit, MSB replikasyonu,
+  rotasyon + index secim; DDS DX10 (98/99) + KTX BPTC hatlarina bagli.
+- **BC6H cozucu** (UF16/SF16): tum modlar 0-13; mod switch govdesi bcdec.h
+  (MIT) switch'inden PROGRAMATIK dokum (220 alan-okuma op'u; read_bits_r
+  ters-bit okumalari dahil); delta/transform + unquantize + finish_unquantize
+  + rygorous half->float; RGBA8 kepenk politikasi (0..1).
+- **ASTC LDR cozucu** (`astc.ts` - yeni modul): void-extent (LDR uniform;
+  F16/HDR gri), LDR CEM'ler 0,1,4,5,6,8,9,10,12,13 tam (mavi-daralma+takas,
+  base+scale, CEM 10 alfa dogrudan), HDR CEM'ler gri kepenk + sayac; ISE
+  trit/quint (Arm portable yolun portu); blok mod tablosu; partition hash52;
+  agirlik unquantize (12 seviye) + bilinear infill; dual-plane; renk quant
+  seviye secimi + 17 unquant tablosu; 16-bit interp -> u8.
+- **Dogrulama (referans donanimli)**: BC7/BC6H - bcdec.h C referansi ile
+  905/905 vektor birebir (389 BC7 tam bayt); ASTC - Arm astc-encoder
+  (Apache-2.0, "none" SIMD) ile 4x4/5x4/6x6 gradyan+rastgele goruntu
+  64/64 blok birebir u8; DDS DX10->BC7 hatti 393/393 blok; sentetik
+  void-extent/hata bloklari; 2400 blok fuzz (0 cokus).
+- **texture.ts**: decodeTexture'a BC7/BC6H/BC6H_SF case'leri + ASTC_WxH dali
+  (blok sabit 16 B); "Doku" sekmesi tüm yeni formatlarda PNG + kanal
+  izolasyonuyla calisir.
+- **IoStore .utoc derin cozumleme** (`gamefiles.ts`): TocEntry duzeni
+  DUZELTILDI (21 B/girdi: ChunkId 12 + Flags 1 + Offset@13 + Size@17; eski
+  20 B duzen Flags'i offset'in icine okuyordu); header genisletildi
+  (blockEntrySize@20, PartitionSize i64@24, PartitionCount@32,
+  CompressionMethodNameCount@33, CompressionBlockSize@36, bEncryptedIndex@56,
+  bIndexed@57); **dizin indexi (UE5.1+)**: paket adlari -> chunk kimlikleri
+  (ad + chunkId hex + offset + size; klasor sayimi; akil-saglik kepenkleri);
+  chunk tipi sayimi; UI: "bIndexed"/"index sifreli" rozetleri + chunk tipi
+  sayim rozetleri + **Paket Adlari paneli** (`UtocPackagePanel`: arama +
+  JSON indirme). Dogrulama: sentetik v3 fixture birebir (4 paket adi + 2
+  klasor + census).
+
+### Guncellendi
+
+- CAPABILITIES: 1.35 bolumu + 2.4-D tablosunda D-1 "TAMAMLANDI 0.7.1 faz 2",
+  D-4 "TAMAMLANDI 0.7.1 faz 4"; README surum satiri 0.7.1.
+
 ## [0.6.9] — 2026-12-04
 
 ### Eklendi — PE32 (x86) destegi: PEFile + cagri grafigi + xref (A-3)
