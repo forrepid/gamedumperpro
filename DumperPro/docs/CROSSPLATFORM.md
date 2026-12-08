@@ -17,7 +17,7 @@
 | Katman | Ne | Durum (0.6.6) |
 |---|---|---|
 | **L1 — Offline dosya/bellek analizi** | PE/ELF/DEX/Mach-O/APK/pak statik çözümleme | Zaten taşınabilir; Linux'ta derlenip çalışıyor |
-| **L2 — Canlı okuma (IMemoryReader)** | `/proc/<pid>/mem` (Linux) + GDB RSP (her yer) | **Linux reader EKLENDİ** (0.6.6), RSP 0.6.1'de |
+| **L2 — Canlı okuma (IMemoryReader)** | `/proc/<pid>/mem` (Linux) + GDB RSP (her yer) + `mach_vm_read` (macOS, B-1 0.7.6) | **Linux reader EKLENDİ** (0.6.6) + **pidfd pin** (0.7.6), RSP 0.6.1'de, **macOS MachReader EKLENDİ** (0.7.6 — kullanıcı doğrulaması beklenir) |
 | **L3 — Privilege'lı okuma** | ptrace SEIZE, kprobes/eBPF, Mach task ports, kernel modülü | Araştırıldı; karar: RSP (b) ve eBPF (c) sonraki dönemler |
 
 Ortak soyutlama zaten var: `IMemoryReader`
@@ -38,7 +38,7 @@ defined(__linux__)` ile gerçek Linux okuyucuyla değiştirildi.
 | **`/proc/<pid>/mem` + pread** | dosya tabanlı tüm VA uzayı okuma | aynı kullanıcı **veya** root; `/proc/sys/kernel/yama/ptrace_scope` kısıtı | **EKLENDİ (0.6.6)**: `ProcLinuxReader` — pread/pwrite, `/proc/<pid>/maps` modül listesi, `/proc/<pid>/exe` ana modül. Okuma+Yazma (O_RDWR açılırsa) |
 | **`process_vm_readv`/`process_vm_writev`** (man 2) | syscall, iovec scatter/gather | aynı kural (ptrace_scope) | scatter-gather avantajı; 0.6.6'da pread yeterli — batch okuma önerisi olarak kaydedildi |
 | **`ptrace(PTRACE_ATTACH/SEIZE)`** | hedefi durdur, `PTRACE_PEEKDATA` | same-user/root; SEIZE kesinti yapmadan izler | İSTEĞE BAĞLI: tek başına okuma için gereksiz (proc/mem yeterli); **freeze-and-snapshot** senaryosu için sonraki dönem adayı |
-| **`pidfd_open` + `pidfd_getfd`** (5.6+) | pid ömrü güvenli tutamaçlar | kısıt yok | pid yeniden kullanımı (PID reuse) yarışını önler — reader'a sağlamlık önerisi |
+| **`pidfd_open` + `pidfd_getfd`** (5.6+) | pid ömrü güvenli tutamaçlar | kısıt yok | pid yeniden kullanımı (PID reuse) yarışını önler — **EKLENDİ (0.7.6)**: `pidfd_open` pin (SYS=434; kernel 5.3+) fabrikada "çöz→pin→re-verify" + `poll(POLLHUP)` tabanlı IsOK (bkz. CAPABILITIES 1.40; `pidfd_getfd` gerekmez — mem fd bizde, pin yeterli) |
 | **`/proc/<pid>/maps`** | modül/aralık envanteri | okunabilir | **EKLENDİ (0.6.6)** — ModuleInfo gerçekleme |
 | **kprobes / eBPF (bpf(kprobe_read))** | kernel tarafında okuma | root + CAP_BPF | anti-cheat bypass değil, **salt-okunur telemetri**; ayrı proje ölçeği — öneri havuzunda |
 | **`/dev/mem`, `/dev/kmem`** | fiziksel bellek | root, `CONFIG_STRICT_DEVMEM` kapalıysa | modern çekirdekte kapalı — **kabul edildi: kullanma** |
@@ -79,13 +79,17 @@ dokümantasyonu güncellendi (README "--rsp" örneği zaten var).
 
 | API | Platform | Yetki | Değerlendirme |
 |---|---|---|---|
-| **`task_for_pid` + `mach_vm_read`/`mach_vm_read_overwrite`** | macOS | root **ve** `com.apple.security.cs.debugger` entitlement (SIP on) | teknik olarak IMemoryReader'a maplenir; imzalı-ad hoc entitlement'sız binary'de `KERN_FAILURE` — **sonraki dönem adayı (B-3)**, sandbox'ta doğrulanamaz |
+| **`task_for_pid` + `mach_vm_read`/`mach_vm_read_overwrite`** | macOS | root **ve** `com.apple.security.cs.debugger` entitlement (SIP on) | **EKLENDİ (0.7.6, B-1)**: `MachReader` (`#elif __APPLE__` dalı) — task_for_pid + mach_vm_read_overwrite okuma, sayfa tabanlı mach_vm_protect(VM_PROT_COPY)+mach_vm_write yama, PROC_PIDREGIONPATHINFO modül yürüyüşü; yetkisiz çalıştırmada açıklayan LastError (KERN_FAILURE). **Kullanıcı macOS makinesinde doğrulama beklenir** — sandbox Linux'tur, bu dalı derlemez |
 | **`vm_read_overwrite` (self)** | macOS/iOS | kendi prosesi | offline self-scan — düşük değer |
 | **IOKit / kext** | macOS | root + imzalı kext | sürücü yolu Windows KERNEL.md'nin macOS karşılığı; imzalama yükü yüksek — öneri havuzu |
 | **iOS (JB)** | iOS | jb gerekli: `task_for_pid` + mach ports | kapsam dışı (legal + dağıtım); yalnızca RSP/gdbserver üzerinden dokümante |
 
-**Karar:** macOS için bu dönem kod YOK; `MachO.h` offline analiz zaten var.
-Öneri havuzunda B-3 kaydı (araştırma notu bu belgede).
+**Karar (güncel — 0.7.6):** macOS okuma katmanı **kodlandı** (`MachReader`,
+ProcessReader.cpp `#elif __APPLE__` dalı; bkz. CAPABILITIES 1.40). Yaygın
+kullanım hâlâ imzalama/entitlement gerektirir: ad-hoc imza +
+`com.apple.security.cs.debugger` entitlement'ı ile `sudo` altında
+çeşitlendirilebilir; kullanıcının macOS makinesinde doğrulanacak.
+`MachO.h` offline analiz zaten var ve hiçbirini etkilemez.
 
 ---
 
@@ -123,9 +127,13 @@ sandbox'ta `--rsp` ile QEMU/emülatör hattı birebir çalışır (rsp fixture 3
    `elf_report.txt` + `result.json`; `UniFormat::ParseElfMapped`/
    `ParseElfDynSymMapped` (phdr + PT_DYNAMIC + DT_HASH/GNU_HASH); bias
    otomasyonu EXEC/PIE-glibc/.so-bionic).
-3. **B-3 macOS `mach_vm_read` reader'ı** — entitlement/hip API araştırması +
-   kullanıcı macOS makinesinde doğrulama.
-4. **B-4 pidfd tabanlı reader sağlamlığı** — PID reuse yarışını kapat.
+3. ~~**B-3 macOS `mach_vm_read` reader'ı**~~ — **TAMAMLANDI 0.7.6**
+   (bkz. CAPABILITIES 1.40: `MachReader` — task_for_pid +
+   mach_vm_read_overwrite + PROC_PIDREGIONPATHINFO; entitlement gerçekliği
+   LastError'a gömülü; kullanıcı macOS makinesinde doğrulama beklenir).
+4. ~~**B-4 pidfd tabanlı reader sağlamlığı**~~ — **TAMAMLANDI 0.7.6**
+   (bkz. CAPABILITIES 1.40: pidfd_open pin + çöz→pin→re-verify fabrika +
+   poll(POLLHUP) IsOK; proclinux harness 57/57).
 
 ---
 

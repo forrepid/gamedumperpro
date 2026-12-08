@@ -1,6 +1,75 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.6] — 2026-12-08
+
+### Eklendi — C++ motoru (DumperPro)
+
+- **B-1: macOS okuma katmanı `MachReader`** (CROSSPLATFORM 5.3 madde 3 /
+  öneri havuzu B-1; CAPABILITIES 1.40):
+  - `ProcessReader.cpp`'e `#elif defined(__APPLE__)` dalı: `task_for_pid` +
+    `mach_vm_read_overwrite` canlı okuma (kısmi-okuma tamamlamalı; unmapped
+    → sıfır-doldur + LastError, Linux dalıyla aynı sözleşme)
+  - Write = sayfa tabanlı `mach_vm_region(VM_REGION_BASIC_INFO_64)` sorgusu +
+    `mach_vm_protect(VM_PROT_WRITE|VM_PROT_COPY)` + sayfa-parçalı
+    `mach_vm_write` + best-effort koruma geri koyma (Windows
+    VirtualProtectEx onarım deseni)
+  - Modules = `proc_pidinfo(PROC_PIDREGIONPATHINFO)` bölge yürüyüşü (Linux
+    maps politika kopyası: path'i olan VE en az bir VM_PROT_EXECUTE bölgesi
+    = modül; 512 modül / 65536 bölge kepenki); MainModuleBase =
+    proc_pidpath eşleşmesi; TargetName = proc_pidpath basename
+  - `CreateProcessReader`/`ListLiveProcesses`: `proc_listpids` +
+    `proc_pidpath` taraması; GameAssembly/-Shipping/UnrealEditor ipuçları
+    Linux dalıyla aynı
+  - Yetki gerçekliği: SIP açıkken root + `com.apple.security.cs.debugger`
+    entitlement'lı imzalı binary; KERN_FAILURE'da açıklayan LastError.
+    Kullanıcı macOS makinesinde doğrulama beklenir (sandbox Linux'tur,
+    dal derlenmez)
+- **B-2: pidfd tabanlı PID-reuse güvenli attach (Linux)** (CROSSPLATFORM
+  5.3 madde 4 / öneri havuzu B-2; CAPABILITIES 1.40):
+  - `CreateProcessReader` "çöz → pin → re-verify" düzeni: `pidfd_open`
+    (kernel 5.3+, x86-64 SYS=434) tutamacı proses nesnesine kilitler; pid
+    tutamacın ömründe geri dönüşümlü değil → name→pid çözümleme ile
+    `/proc/<pid>/mem` açılımı arasındaki klasik yarış kapanır
+  - pid modu: ESRCH → "has already exited (pidfd_open ESRCH)" açıklayan
+    hata; isim modu: pin sonrası cmdline re-verify (4 deneme)
+  - `ProcLinuxReader` pidfd'yi fabrikadan sahiplenir; `IsOK()`
+    `poll(POLLHUP)` ile — task çıkışı zombie/reap durumundan bağımsız
+    bildirilir; belirsiz poll hatasında "yaşıyor" kabulü
+  - Eski kernelde ENOSYS → klasik yola düşüş (davranış korunur; Log::Info)
+  - Attach logu: "pidfd-pinned attach (PID-reuse safe; kernel 5.3+)"
+
+### Eklendi — Web platformu
+- **B-7: Save alan-kaydirma korelasyonu (sema cikarimi v2)** (CAPABILITIES 1.41):
+  - `src/lib/analysis/savecorrelate.ts` — iki save arasinda rsync-semantiği
+    kaymaya-dayanikli blok korelasyonu: zayif (adler-32, kaydirilabilir) +
+    guclu (FNV-1a) cift parmak izi; B tarafi her bayt ofsetinde pencere
+    taramasi (icerik N bayt kaymis olsa bile eslesme bulunur); sabit-delta
+    zincirleri; tum-bir-bayt dolgu bloklari haritaya alinmaz
+  - Bolge siniflari: ayni / kaydirildi (delta = b-a) / degisti / eklendi /
+    cikarildi + kayma histogrami (top-8) + benzerlik %
+  - `POST /api/uploads/[id]/savecorrelate?otherId=<id>` + Save Editor
+    sekmesinde "Alan Kaydirma Korelasyonu" karti (yukleme secici +
+    bolge tablosu); girdi capi 32 MB
+  - Kullanim: ayni oyunun iki surumu karsilastirilir -> alan ekleyen
+    guncellemede hangi bolumlerin kac bayt kaydigi gorulur
+- **Doğrulama:** `bun run scripts/verify-savecorrelate.ts` — **37/37 PASS**
+
+### Doğrulama — C++ motoru
+- `tests/proclinux_harness.cpp` **57/57 PASS** (48 eski + 9 yeni: pidfd_open
+  kernel yeteneği, canli-proses poll sessizliği, isim-cozumleme
+  scan→pin→re-verify + fork-kopya cookie okuması, olu-proses inert-reader
+  sözleşmesi x3)
+- Tam motor derlemesi temiz (zydis vendor 26 C objesi c11 + C++20 link);
+  `--modules` tablosu değişmez; canlı smoke test: `--pid <live>` →
+  "pidfd-pinned attach" logu
+
+### Belgeler
+- `docs/CROSSPLATFORM.md`: §2.1 pidfd satırı EKLENDİ, §4 macOS tablosu +
+  karar güncellendi, §5.3 madde 3-4 TAMAMLANDI işlendi
+- `docs/CAPABILITIES.md`: 1.40 (B-1+B-2) + 1.41 (B-7) girdileri,
+  B-1/B-2/B-7 satır durumları
+
 ## [0.7.5] — 2026-12-09
 
 ### Eklendi — D-4 faz 3b tamamlandı: SkeletalMesh tam serileştirme (ref-skeleton + skin weights + GLB skin)

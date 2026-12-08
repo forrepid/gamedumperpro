@@ -175,3 +175,19 @@ byte-perfect round-trip/edit, utf16 widestring.
 - Sifreli kayitlarda anahtari sadece oyun verir (klasorlere gore ayriyettir);
   editor anahtari dogru ise seffaf calisir.
 - Oodle ile sikistirilmis save'ler (nadir) desteklenmez (yalnizca zlib).
+
+## 6. Alan Kaydirma Korelasyonu (B-7, 0.7.6)
+
+Ayni oyunun iki surum kaydi arasinda blok-duzeyi korelasyon
+(`src/lib/analysis/savecorrelate.ts` + `POST /api/uploads/[id]/savecorrelate?otherId=`
++ Save Editor sekmesi "Alan Kaydirma Korelasyonu" karti):
+
+- rsync semantiği (kaydirilabilir adler-32 + FNV-1a dogrulama): icerik N bayt
+  kaymis olsa bile eslesme bulunur — oyun guncellemesi yeni alan eklediginde
+  baki bolumler "kaydirildi (delta)" olarak raporlanir
+- Bolge siniflari: ayni / kaydirildi / degisti / eklendi / cikarildi +
+  kayma histogrami (top-8 delta) + benzerlik %
+- Sinir: girdi capi 32 MB; tamamen dolgu (0x00) bloklari eslesmeye sokulmaz
+  (bosluk-isilemede kirpma ile yakalanir)
+- Dogrulama: `bun run scripts/verify-savecorrelate.ts` (37/37 PASS;
+  bkz. CAPABILITIES 1.41)

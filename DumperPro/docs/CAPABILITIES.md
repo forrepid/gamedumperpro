@@ -1304,6 +1304,116 @@ Regresyon: scripts/verify-mesh.ts 32 PASS / 0 FAIL. tsc/eslint temiz.
 
 ---
 
+### 1.40 B-1 + B-2 (0.7.6): macOS mach_vm_read okuma katmani + pidfd tabanli PID-reuse guvenli attach (YENI - TAMAMLANDI)
+
+CROSSPLATFORM.md 5.3'te acik kalan son iki okuma-katmani maddesi (B-3 macOS /
+B-4 pidfd; oneri havuzu B-1/B-2) tek turda kapatildi. Iki backend de mevcut
+IMemoryReader sozlesmesini (Read/Write/Modules/MainModuleBase/TargetName/
+IsOK/LastError + inert-reader fabrika davranisi) birebir korur:
+
+- **B-2 pidfd (Linux; sandbox'ta birebir dogrulandi):** CreateProcessReader
+  PID-reuse guvenli hale getirildi — "coz -> pin -> re-verify" dongusu:
+  pidfd_open (man 2; kernel 5.3+, x86-64 SYS=434) tutamaci proses nesnesine
+  kilitler; tutamac kapanana kadar pid adres-alanina geri dagitilmaz.
+  pid modunda ESRCH -> "has already exited (pidfd_open ESRCH)" aciklayan
+  hata; isim modunda pin sonrasi cmdline tekrar dogrulanir (4 deneme,
+  pin arasinda oldu/yok oldu -> tarama tazeleme). ProcLinuxReader pidfd'yi
+  fabrikadan SAHIPLENER (destructor kapatir); IsOK() pidfd poll(POLLHUP)
+  ile — task cikisi zombie/reap durumundan BAGIMSIZ bildirilir (systemd
+  kanonu); belirsiz poll hatasinda "yasiyor" kabul (yanlis-negatif oturumu
+  oldurur, gercek Read'ler zaten zarif hata verir). Eski kernelde ENOSYS ->
+  klasik yola dustu (davranis korundu; Log::Info notu). Attach logu:
+  "pidfd-pinned attach (PID-reuse safe; kernel 5.3+)".
+- **B-1 MachReader (macOS; yeni `#elif defined(__APPLE__)` dali):**
+  task_for_pid + mach_vm_read_overwrite okuma dongusu (kismi okuma
+  tamamlandirmali; unmapped -> sifir-doldur + LastError, Linux dalıyla
+  ayni sozlesme); Write = sayfa tabanli mach_vm_region(VM_REGION_BASIC_INFO_64)
+  sorgusu + mach_vm_protect(VM_PROT_WRITE|VM_PROT_COPY) + sayfa-parcali
+  mach_vm_write + best-effort koruma geri koyma (Windows VirtualProtectEx
+  onarim deseni); Modules = proc_pidinfo(PROC_PIDREGIONPATHINFO) bolge
+  yuruyusu — Linux maps politika kopyasi (path'i olan VE en az bir
+  VM_PROT_EXECUTE bolgesi = modul; salt-veri eslemeler atlanir; min-bas/
+  max-son sinirlari; 512 modul + 65536 bolge kepenki); MainModuleBase =
+  proc_pidpath eslesen ilk bolge (fallback ilk calisir bolge); TargetName =
+  proc_pidpath basename; IsOK = pid_for_task (olu task portu basarisiz;
+  porta tutunan proses nesnesi baska pid'e donemez — PID-reuse kaygisiz).
+  CreateProcessReader/ListLiveProcesses proc_listpids(PROC_ALL_PIDS) +
+  proc_pidpath taramasi; GameAssembly/-Shipping/UnrealEditor ipucu
+  kurallari Linux daliyla ayni. Yetki gercegi: SIP acikken root +
+  com.apple.security.cs.debugger entitlement'li IMZALI binary gerekir;
+  KERN_FAILURE'da aciklayan LastError. Sinir: sandbox Linux'tur — macOS
+  dali burada DERLEMEZ; statik kontrol + kullanim dogrulamasi kullanici
+  macOS makinesinde (CROSSPLATFORM.md 4).
+- Harness genislemesi (proclinux_harness): pidfd_open kernel yetenegi +
+  canli-proses poll sessizligi + isim-cozumleme (scan->pin->re-verify;
+  fork-kopya cookie okumasi — FindPidByCmdline cocuga gider cunku kendi
+  prosesi atlanir, cocuk ayni cmdline tasir) + olu-proses inert-reader
+  sozlesmesi (IsOK false + LastError dolu).
+
+**Dogrulama:** tests/proclinux_harness.cpp 57/57 PASS (48 eski + 9 yeni:
+pidfd_open destekli, poll sessizligi, isim-cozumleme x4, olu-proses x3).
+Tam motor derlemesi temiz (zydis vendor 26 C objesi c11 + C++20 link;
+--modules tablosu degismez). Canli smoke test: `--pid <live>` →
+"pidfd-pinned attach (PID-reuse safe; kernel 5.3+)" logu + ELF snapshot
+hatti aynen.
+
+---
+
+### 1.41 B-7 (0.7.6): Save sema cikarimi v2 - alan-kaydirma korelasyonu (YENI - TAMAMLANDI)
+
+Oneri havuzunun son uygulanabilir kalemi: "farkli oyun kayitlarindan
+alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina)". BinFold'un
+WARP fonksiyon GUID'lerinin save-chunk karsiligi web tarafinda gerceklesti
+(kod ozgun, sifir bagimlilik; rsync/librsync kaydirilabilir-adler semantiği
+davranis referansi):
+
+- **Algoritma (kaymaya-dayanikli esleme):** A tarafi 64-bayt sabit grid
+  bloklari -> zayif (adler-32) + guclu (FNV-1a 32) cift parmak izi haritasi;
+  B tarafi HER bayt ofsetinde kaydirilabilir adler-32 penceresi + zayif
+  eslesmede guclu FNV dogrulamasi. Bicerik N bayt kaymis olsa bile eslesme
+  bulunur (sabit-grid eslemede kayma her seyi bozardi — alan kaydinin
+  tespiti tam olarak buradan gelir). Sabit-delta cift zincirleri bolgelere
+  birlesir; tum-bir-bayt "boring" dolgu bloklari (0x00) haritaya alinmaz.
+  Ince grid: <= 256 KB dosyalar icin blok 16 (alt-blok kaymalar ve kucuk
+  save'ler icin); buyuklerde 64. Kanit kurallari: kayma (shift != 0)
+  karari icin zincirde en az 2 pencere sarti (tek 16-B pencere kaymasi
+  serilestirme tekrarlarinin bayt tesadufu olabilir; shift=0 tekil bloklar
+  gecerli).
+- **Bosluk isleme:** eslesmeyen B araliklari (bolge aralari VE son kuyruk)
+  bagli deltalarıyla A'daki es konumla karsilastirilir; kaynak gecersizse
+  veya zaten baska bir eslesme tarafindan kaplandisa "added"; degilse ortak
+  on/son baytlar kirpilarak tam-kayma vs yerinde-degisim ayrıştırilir
+  (kirpilan delta-0 kanatlari semantik olarak "same"). A'da es kalmayanlar
+  "removed".
+- **Siniflar:** same / shifted (delta = bStart - aStart; pozitif = icerik
+  B'de sonraya) / changed / added / removed + kayma histogrami (top-8 delta,
+  bayt agirlikli) + benzerlik % (same+shifted)/max(size).
+- **Entegrasyon:** `src/lib/analysis/savecorrelate.ts` (modul),
+  `POST /api/uploads/[id]/savecorrelate?otherId=<id>` (API),
+  `src/components/save-correlate.tsx` + Save Editor sekmesi altindaki
+  "Alan Kaydirma Korelasyonu" karti (yukleme secici, istatistik cipleri,
+  kayma histogrami, kaydirilabilir bolge tablosu max-h-96). Girdi capi
+  32 MB (save editor ile uyumlu).
+- **Kullanim:** ayni oyunun iki surum kaydini karsilastir -> yeni surum
+  alan eklediginde hangi bolumlerin kac bayt kaydigini (delta), yerinde
+  degisenleri ve ekleneni gor -> save editorun path tabanli duzenleme
+  semasini yeni surumlere tasinabilir kilar.
+
+**Dogrulama:** scripts/verify-savecorrelate.ts **37/37 PASS** (F1 ozdes,
+F2 16-bayt alan ekleme -> shifted delta +16, F3 100-bayt yerinde degisim,
+F4 sona ekleme, F5 kisaltma, F6 0x00 dolgu kenari yanlis-pozatif yok,
+F7 kayma+degisim birlikte, F8 hata yollari; rollout ~22 ms). Uc iterasyon:
+(1) kaydirilabilir adler-32 guncellemesinde sabit -1 eksikti (birebir
+sayisal dogrulama [5,0,0]->[0,0,7] b: 18->10 ile duzeltildi); (2) delta-0
+kirpma kanatlari "shifted" yerine "same"; (3) ince grid + son-kuyruk
+bosluk-isilemesi + tekil-nonzero-zincir filtresi — gercek save cifti
+(232/294 B GVAS, Health degisimi + NewField ekleme) uzerinde: changed=2 B
+(float degeri, delta 0, bayt-birebir) + added 94 B (yeni alan) + shifted
+40 B delta +62 (bGodMode+None, ekleme uzunlugu) + removed 32 B. tsc/eslint
+temiz.
+
+---
+
 ## 2. YAPILACAKLAR (yol haritasi)
 
 ### 2.1 Kisa vade
@@ -1432,13 +1542,13 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 
 | # | Oneri | Kaynak/karar | Oncelik |
 |---|---|---|---|
-| B-1 | macOS `mach_vm_read` okuma katmani (IMemoryReader) | CROSSPLATFORM.md 4/B-3; kullanici macOS'ta dogrulayacak | orta |
-| B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta |
+| B-1 | macOS `mach_vm_read` okuma katmani (IMemoryReader) | CROSSPLATFORM.md 4/B-3; kullanici macOS'ta dogrulayacak | orta | **TAMAMLANDI 0.7.6** (bkz. 1.40: MachReader `#elif __APPLE__` dali; task_for_pid + mach_vm_read_overwrite + PROC_PIDREGIONPATHINFO modul yuruyusu; kullanici macOS makinesinde dogrulama beklenir) |
+| B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta | **TAMAMLANDI 0.7.6** (bkz. 1.40: pidfd pin + re-verify fabrika + poll(POLLHUP) IsOK; proclinux harness 57/57) |
 | B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk |
 | B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | **TAMAMLANDI 0.7.0** (cfg.json + dongu ozeti; decoder-free uzunluk cozucu; graph_test.dll ile dogrulandi) |
 | B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | **TAMAMLANDI 0.6.7** (bkz. 1.31) |
-| B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk |
+| B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk | **TAMAMLANDI 0.7.6** (bkz. 1.41: savecorrelate.ts + API + Save Editor "Korelasyon" karti; rsync semantigi kaymaya-dayanikli; verify 37/37) |
 | B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | **TAMAMLANDI 0.7.0-web** (src/lib/analysis/ueasset.ts: import/export tablolari + property agaci + JSON; C++ UniFormat tarafindan bagimsiz) |
 
 **C - Kullanici istegiyle yapilacaklar listesine alindi:**

@@ -9,6 +9,7 @@
 // ----------------------------------------------------------------------------
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import SaveCorrelateCard from "@/components/save-correlate";
 import {
   ChevronDown,
   ChevronRight,
@@ -693,6 +694,9 @@ export default function SaveEditorTab({ uploadId, isVdf }: { uploadId: string; i
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* B-7 (0.7.6): alan-kaydirma korelasyonu */}
+      <SaveCorrelateCard uploadId={uploadId} />
     </div>
   );
 }

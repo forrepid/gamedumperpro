@@ -46,6 +46,8 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/syscall.h> // B-2: SYS_pidfd_open yetenek testi
+#include <poll.h>        // B-2: pidfd POLLHUP davranisi
 #include <signal.h>
 #include <unistd.h>
 #include <cstdio>
@@ -430,6 +432,59 @@ int main(int argc, char** argv) {
         const bool nameMatch = !self->name.empty() &&
             (selfBase.rfind(self->name, 0) == 0 || self->name.find(selfBase) != std::string::npos);
         CheckTrue("kendi adi harnes adi", nameMatch, "name='" + self->name + "'");
+    }
+
+    // ---- 11) B-2 (0.7.6) pidfd: kernel yetenegi + isim-cozumleme + olü-proses ----
+    {
+#if defined(SYS_pidfd_open)
+        // kernel yetenegi: pidfd_open(child) acilmali (kernel 5.3+)
+        const int probeFd = (int)::syscall(SYS_pidfd_open, (unsigned long long)childPid, 0ull);
+        const int probeErr = errno;
+        CheckTrue("pidfd_open(child) destekli (kernel 5.3+)", probeFd >= 0,
+                  probeFd < 0 ? ("errno=" + std::to_string(probeErr)) : "");
+        if (probeFd >= 0) {
+            // POLLHUP beklemeden canli: poll events=0 -> r=0 (olay yok)
+            struct pollfd p{};
+            p.fd = probeFd;
+            p.events = 0;
+            const int r = ::poll(&p, 1, 0);
+            CheckTrue("pidfd poll: yasiyan proses olay uretmez", r == 0 && !(p.revents & POLLHUP),
+                      "r=" + std::to_string(r) + " revents=" + std::to_string(p.revents));
+            ::close(probeFd);
+        }
+#else
+        std::printf("[NOT ] SYS_pidfd_open sabitleri yok (eski toolchain) - pidfd yetenek testi atlandi\n");
+#endif
+
+        // isim-cozumleme yolu (scan -> pin -> re-verify): FindPidByCmdline kendi
+        // prosesini atlar ama fork edilen COCUK ayni cmdline'i tasir -> cozumleme
+        // cocuga gider. Okuma probu fork-kopya sabit (cocugun bellek kopyasi
+        // ayni degeri tasir; parent-increment sayac KULLANILMAZ).
+        static const u64 kSelfProbeCookie = 0x5A5A5A5AA5A5A5A5ull;
+        std::unique_ptr<IMemoryReader> byName = CreateProcessReader(selfBase, 0, false);
+        CheckTrue("CreateProcessReader(name) reader dondu", byName != nullptr);
+        if (byName) {
+            CheckTrue("isim-cozumleme IsOK()", byName->IsOK(), byName->LastError());
+            const std::string tn = byName->TargetName();
+            CheckTrue("isim-cozumleme hedef adini iceriyor", tn.find(selfBase) != std::string::npos, tn);
+            // pinli oturumda okuma da calismali (fork-kopya cookie)
+            u64 probeVal = 0;
+            CheckTrue("isim-cozumleme ReadU64(fork-kopya cookie)",
+                      byName->ReadU64((u64)(uintptr_t)&kSelfProbeCookie, probeVal) &&
+                      probeVal == kSelfProbeCookie, byName->LastError());
+        }
+
+        // olu proses: pidfd_open ESRCH (veya eski kernelde stat fail) ->
+        // inert reader + aciklayan LastError (PID-reuse guvenli hata yolu)
+        cleanupChild();
+        std::unique_ptr<IMemoryReader> dead = CreateProcessReader("", (u32)childPid, false);
+        CheckTrue("olu proses: inert reader dondu (sozlesme)", dead != nullptr);
+        if (dead) {
+            CheckTrue("olu proses IsOK() false", !dead->IsOK());
+            CheckTrue("olu proses LastError dolu", !dead->LastError().empty(), dead->LastError());
+        }
+        // isim-cozumleme okunan reader'lar kapatildi; cocuk toplandi ->
+        // PID-reuse penceresi kapaliydi (pidfd pin + tam dogrulama)
     }
 
     // ---- temizlik + ozet ----

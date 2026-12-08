@@ -710,6 +710,8 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>          // A-1 (0.6.8): process_vm_readv (iovec scatter/gather)
+#include <sys/syscall.h>      // B-2 (0.7.6): SYS_pidfd_open
+#include <poll.h>             // B-2 (0.7.6): pidfd POLLHUP canlilik kontrolu
 #include <cerrno>
 #include <iterator>
 
@@ -724,6 +726,46 @@ constexpr size_t kMaxIoChunk  = 0x40000000;  // tek pread/pwrite cagrisi icin si
 constexpr size_t kMaxModules  = 512;         // modul listesi cap'i
 constexpr size_t kMaxProcText = 8u << 20;    // /proc metin dosyalari icin okuma cap'i
 constexpr size_t kScatterIoCap = 1024;       // A-1: syscall basina iov kepeni (IOV_MAX)
+
+// ---------------------------------------------------------------------------
+// B-2 (0.7.6): pidfd yardimcilari — PID-reuse guvenli attach
+//
+// pidfd_open(pid) (man 2; kernel 5.3+, x86-64 SYS=434): proses nesnesine bir
+// dosya-tutamac acar; tutamac kapanana kadar pid adres-alanina TEKRAR
+// dagitilmaz. Boylece "name->pid cozumle" ile "/proc/<pid>/mem ac" arasindaki
+// klasik yarisma kapanir: cozumlenen proses olursa pidfd_open ESRCH doner;
+// yasar ise tutamac onu sabitler ve mem acilimi MUTLAKA ayni prosese gider.
+//
+// Canlilik: pidfd poll(POLLHUP) — task cikisi bagimsiz bildirilir (zombie/
+// reap durumundan bagimsiz; systemd'nin kullanilan kanonik yolu). Eski
+// kernelde syscall yoksa fabrika klasik yola dusup davranisi korur.
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+
+inline int PidfdOpen(u32 pid) {
+    return (int)::syscall(SYS_pidfd_open, (unsigned long long)pid, 0ull);
+}
+
+// pidfd henuz POLLHUP vermediyse proses nesnesi yasiyor sayilir
+// (belirsiz poll hatasinda "yasiyor" kabul edilir: yanlis-negatif okuma
+// oturumunu oldurur, yanlis-pozatif ise gercek Read()'ler zaten zarif
+// hata ile doner)
+inline bool PidfdProcessAlive(int pidfd) {
+    if (pidfd < 0) return false;
+    for (;;) {
+        struct pollfd p{};
+        p.fd = pidfd;
+        p.events = 0; // POLLHUP/POLLERR/POLLNVAL events=0 ile bile rapor edilir
+        const int r = ::poll(&p, 1, 0);
+        if (r < 0) {
+            if (errno == EINTR) continue; // sinyal kesmesi: yeniden dene
+            return true;                  // EBADF disi belirsiz hata: karar verilemez
+        }
+        if (r == 0) return true;          // hicbir olay: hayatta
+        return (p.revents & (POLLHUP | POLLERR | POLLNVAL)) == 0;
+    }
+}
 
 // errno -> okunabilir mesaj ("Permission denied [errno 13]")
 std::string ErrnoText(int e) {
@@ -916,14 +958,19 @@ public:
     // fabrika hatasi tasiyici: IsOK()==false + LastError ile donen inert ornek
     ProcLinuxReader() = default;
 
-    explicit ProcLinuxReader(u32 pid) {
+    // B-2 (0.7.6): ownedPidfd >= 0 ise reader tutamaci SAHİPLENIR (destructor
+    // kapatir). Pin fabrikada mem acilimindan ONCE yapilir; boylece name->pid
+    // cozumleme ile mem acilimi arasinda PID-reuse yarisi olamaz.
+    explicit ProcLinuxReader(u32 pid, int ownedPidfd = -1) {
         pid_ = pid;
+        pidfd_ = ownedPidfd;
         if (!pid_) {
             lastErr_ = "invalid pid 0";
             return;
         }
 
-        // proses hala yasiyor mu (/proc/<pid> dizini var mi)
+        // proses hala yasiyor mu (pidfd pinli ise bu kontrol formel;
+        // pin ESRCH'siz donduyse proses nesnesi garantili duruyor)
         struct stat st{};
         if (::stat(ProcDirPath(pid_).c_str(), &st) != 0) {
             lastErr_ = ProcDirPath(pid_) + " not found: the process has already exited";
@@ -960,10 +1007,13 @@ public:
             Log::Warn("attached to %s (pid %u) but no executable mappings are visible",
                       targetName_.c_str(), pid_);
         }
+        if (pidfd_ >= 0)
+            Log::Info("  pidfd-pinned attach (PID-reuse safe; kernel 5.3+)");
     }
 
     ~ProcLinuxReader() override {
         if (fd_ >= 0) ::close(fd_);
+        if (pidfd_ >= 0) ::close(pidfd_);
     }
 
     bool Read(u64 va, void* out, size_t size) override {
@@ -1184,9 +1234,11 @@ public:
 
     bool IsLiveProcess() const override { return true; }
 
-    // fd acik VE /proc/<pid> hala mevcut (ucuz stat kontrolu yeterli; kill
-    // sinyali / zombie kontrolu bilerek yapilmaz)
+    // B-2 (0.7.6): pidfd pinli ise canlilik poll(POLLHUP) ile (task cikisi
+    // bagimsiz; zombie/reap yarisi olmadan). Pin yoksa klasik: fd acik VE
+    // /proc/<pid> hala mevcut (kill sinyali / zombie kontrolu bilerek yapilmaz).
     bool IsOK() const override {
+        if (pidfd_ >= 0) return PidfdProcessAlive(pidfd_);
         if (fd_ < 0) return false;
         struct stat st{};
         return ::stat(ProcDirPath(pid_).c_str(), &st) == 0;
@@ -1280,6 +1332,7 @@ private:
     }
 
     int         fd_ = -1;
+    int         pidfd_ = -1;         // B-2: pinli tutamac (fabrikadan devralinir)
     u32         pid_ = 0;
     bool        ok_ = false;
     bool        rw_ = false;          // fd O_RDWR acildi mi (Write destegi)
@@ -1296,33 +1349,89 @@ private:
 
 // ---------------------------------------------------------------------------
 // CreateProcessReader - fabrika (MemoryReader.h'de deklare)
+//
+// B-2 (0.7.6): hedef secimi PID-reuse guvenli hale getirildi.
+//   pid modu    : pidfd_open(pid) -> ESRCH ise "zaten cikti" aciklayan hat;
+//                 pin basarili ise mem acilimi ayni prosese gider.
+//   isim modu   : coz -> pin -> re-verify dongusu (en fazla 4 deneme):
+//                 FindPidByCmdline sonrasi pidfd_open; pin ESRCH donerse
+//                 (proses pin arasinda oldu) tarama yenilenir; pinli prosesin
+//                 cmdline'i tekrar dogrulanir (pin ayni proses nesnesini
+//                 garanti eder, tekrar kontrol cozumleme-penceresi
+//                 cmdline degisimlerini de yakalar).
+//   eski kernel : pidfd_open ENOSYS/EINVAL -> klasik yola dusulur (davranis
+//                 korunur; yarisma penceresi kabul edilir, Log::Info notu).
 // ---------------------------------------------------------------------------
 std::unique_ptr<IMemoryReader> CreateProcessReader(const std::string& procName, u32 pid, bool kernelAssisted) {
     // --kernel Linux'ta yok sayilir: /proc/<pid>/mem zaten cekirdek uzerinden okur
     if (kernelAssisted)
         Log::Warn("--kernel Linux'ta yok sayildi (okuma /proc/<pid>/mem uzerinden)");
 
-    u32 targetPid = pid;
-    if (!targetPid) {
-        if (procName.empty()) {
-            auto r = std::make_unique<ProcLinuxReader>();
-            r->SetError("no target specified: use --process <name> or --pid <n>");
-            Log::Err("%s", r->LastError().c_str());
-            return r;
+    u32 targetPid = 0;
+    int  pinFd    = -1;
+
+    if (pid) {
+        targetPid = pid;
+        pinFd = PidfdOpen(targetPid);
+        if (pinFd < 0) {
+            const int e = errno;
+            if (e == ESRCH) {
+                auto r = std::make_unique<ProcLinuxReader>();
+                r->SetError("pid " + std::to_string(pid) +
+                            " has already exited (pidfd_open ESRCH; PID-reuse riski yok)");
+                Log::Err("%s", r->LastError().c_str());
+                return r;
+            }
+            // ENOSYS/EINVAL/...: eski kernel — klasik yola dus
+            Log::Info("pidfd kullanilamaz (%s); klasik /proc attach ile devam",
+                      ErrnoText(e).c_str());
         }
-        // /proc/[0-9]* taramasi: cmdline iceriginde case-insensitive substring
-        targetPid = FindPidByCmdline(procName);
+    } else if (!procName.empty()) {
+        // yarisma-guvenli isim cozumleme: coz -> pin -> re-verify
+        for (int attempt = 0; attempt < 4 && !targetPid; attempt++) {
+            const u32 found = FindPidByCmdline(procName);
+            if (!found) break;
+            pinFd = PidfdOpen(found);
+            if (pinFd >= 0) {
+                // pin tamam: bu pid artik baska bir prosese verilemez;
+                // cmdline'i tekrar dogrula (cozumleme-penceresi degisimleri)
+                std::string cl;
+                if (ReadProcText(ProcFilePath(found, "cmdline"), cl) &&
+                    str::Lower(cl).find(str::Lower(procName)) != std::string::npos) {
+                    targetPid = found;
+                } else {
+                    ::close(pinFd);
+                    pinFd = -1; // proses degisti/yok oldu: taramayi tazele
+                }
+            } else if (errno == ESRCH) {
+                // pin arasinda proses oldu: yeniden tara
+            } else {
+                Log::Info("pidfd kullanilamaz (%s); klasik /proc attach ile devam",
+                          ErrnoText(errno).c_str());
+                targetPid = found; // eski kernel: klasik davranis
+                break;
+            }
+        }
         if (!targetPid) {
             auto r = std::make_unique<ProcLinuxReader>();
             r->SetError(BuildNotFoundText(procName));
             Log::Err("%s", r->LastError().c_str());
             return r;
         }
+    } else {
+        auto r = std::make_unique<ProcLinuxReader>();
+        r->SetError("no target specified: use --process <name> or --pid <n>");
+        Log::Err("%s", r->LastError().c_str());
+        return r;
     }
 
-    auto reader = std::make_unique<ProcLinuxReader>(targetPid);
-    if (!reader->IsOK())
+    auto reader = std::make_unique<ProcLinuxReader>(targetPid, pinFd);
+    if (!reader->IsOK()) {
+        if (reader->LastError().empty()) // zombie/pidfd-POLLHUP: hata mesaji formal bos kalmayabilir
+            reader->SetError("target pid " + std::to_string(targetPid) +
+                             " is not alive (pidfd reports POLLHUP)");
         Log::Err("%s", reader->LastError().c_str());
+    }
     return reader;
 }
 
@@ -1423,18 +1532,478 @@ std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
 
 } // namespace dumper
 
-#else // !defined(_WIN32) && !defined(__linux__)
+#elif defined(__APPLE__)
 
-// Linux has its own process reader backend above (#elif __linux__). The Win32
-// reader backends remain Windows-only (see CMakeLists.txt); the remaining
-// non-Windows hosts (macOS/BSD) keep the inert stubs below.
+// ============================================================================
+// macOS proses okuma backend'i (B-1 / CROSSPLATFORM.md 5.3 madde 3; 0.7.6)
+//
+// Ne yapar:
+//   - MachReader : task_for_pid + mach_vm_read_overwrite ile canli okuma;
+//     Write = sayfa tabanli mach_vm_protect (VM_PROT_COPY) + mach_vm_write +
+//     koruma-geri-koyma (canli hex yamasi hattiyla ayni sozlesme);
+//     Modules = proc_pidinfo(PROC_PIDREGIONPATHINFO) bolge yuruyusu (path'i
+//     olan ve en az bir VM_PROT_EXECUTE bolgesi olan dosyalar modul sayilir;
+//     Linux maps analiziyle ayni politika); MainModuleBase = proc_pidpath
+//     eslesen ilk calisir bolge; TargetName = proc_pidpath basename.
+//   - CreateProcessReader : pid dogrudan; procName -> proc_listpids +
+//     proc_pidpath substring taramasi (case-insensitive; Linux cmdline
+//     taramasinin macOS karsiligi). Basarisizlikta nullptr YERINE IsOK()==
+//     false + LastError dolu inert reader (Windows/Linux sozlesmesi).
+//   - ListLiveProcesses : proc_listpids(PROC_ALL_PIDS) + proc_pidpath;
+//     GameAssembly/-Shipping/UnrealEditor ipucu kurallari Linux daliyla ayni.
+//
+// Yetki gercekligi (docs/CROSSPLATFORM.md 4):
+//   SIP acikken task_for_pid icin ROOT + com.apple.security.cs.debugger
+//   entitlement'li IMZALI binary gerekir (hardened runtime). Entitlement'siz
+//   calistirmada KERN_FAILURE alinir; reader aciklayan bir LastError ile
+//   IsOK()==false doner. Kullanici macOS makinesinde dogrulama beklenir —
+//   bu sandbox Linux'tir ve bu dali DERLEMEZ (statik kontrol macOS CI'siyle).
+//   Deep UE surum taramasi (Linux: exe ilk 8 MiB) macOS v1'de yok.
+// ============================================================================
+
+#include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <sys/proc_info.h>
+#include <cctype>
+
+namespace dumper {
+
+namespace {
+
+constexpr size_t kMacMaxModules   = 512;
+constexpr size_t kMacMaxRegions   = 65536;  // bolge yuruyusu guvenlik siniri
+constexpr u64    kMacMinValidVa   = 0x1000; // macOS'ta page-zero boyutu ayarlanabilir; pragmatik alt-sinir
+
+std::string MachErrorText(kern_return_t kr) {
+    switch (kr) {
+        case KERN_SUCCESS:            return "success";
+        case KERN_FAILURE:            return "KERN_FAILURE (root + com.apple.security.cs.debugger entitlement gerektirir)";
+        case KERN_INVALID_ADDRESS:    return "KERN_INVALID_ADDRESS (unmapped range)";
+        case KERN_INVALID_ARGUMENT:   return "KERN_INVALID_ARGUMENT";
+        case KERN_PROTECTION_FAILURE: return "KERN_PROTECTION_FAILURE";
+        case KERN_NO_SPACE:           return "KERN_NO_SPACE";
+        default:                      return "kern_return_t " + std::to_string((int)kr);
+    }
+}
+
+std::string MacBaseName(const std::string& p) {
+    const size_t s = p.find_last_of('/');
+    return (s == std::string::npos) ? p : p.substr(s + 1);
+}
+
+// ---------------------------------------------------------------------------
+// MachReader - Mach VM tabanli IMemoryReader uygulamasi
+// ---------------------------------------------------------------------------
+class MachReader final : public IMemoryReader {
+public:
+    // fabrika hatasi tasiyici: IsOK()==false + LastError ile donen inert ornek
+    MachReader() = default;
+
+    explicit MachReader(u32 pid) {
+        pid_ = pid;
+        if (!pid_) {
+            lastErr_ = "invalid pid 0";
+            return;
+        }
+
+        // hedef proses gorunur mu (proc_pidpath ayni zamanda exit testidir)
+        char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
+        const int plen = ::proc_pidpath((int)pid_, pathbuf, sizeof(pathbuf));
+        if (plen <= 0) {
+            lastErr_ = "proc_pidpath(" + std::to_string(pid_) + ") failed: the process "
+                       "has already exited or is not visible (errno " +
+                       std::to_string(errno) + ")";
+            return;
+        }
+        exePath_ = pathbuf;
+
+        // task_for_pid: SIP acikken root + debugger entitlement ister
+        task_t task = MACH_PORT_NULL;
+        const kern_return_t kr = ::task_for_pid(::mach_task_self(), (int)pid_, &task);
+        if (kr != KERN_SUCCESS || task == MACH_PORT_NULL) {
+            lastErr_ = "task_for_pid failed: " + MachErrorText(kr) +
+                       "; run as root with a signed binary carrying the "
+                       "com.apple.security.cs.debugger entitlement (docs/CROSSPLATFORM.md 4)";
+            return;
+        }
+        task_ = task;
+        ok_ = true;
+        EnumModules();
+
+        if (targetName_.empty()) targetName_ = MacBaseName(exePath_);
+        if (targetName_.empty()) targetName_ = "pid:" + std::to_string(pid_);
+
+        if (!mods_.empty()) {
+            Log::Ok("attached to %s (pid %u, %zu modules, main base %s)",
+                    targetName_.c_str(), pid_, mods_.size(), Hex(mainBase_).c_str());
+        } else {
+            Log::Warn("attached to %s (pid %u) but no executable mappings are visible",
+                      targetName_.c_str(), pid_);
+        }
+    }
+
+    ~MachReader() override {
+        if (task_ != MACH_PORT_NULL) ::mach_port_deallocate(::mach_task_self(), task_);
+    }
+
+    bool Read(u64 va, void* out, size_t size) override {
+        if (!ok_ || task_ == MACH_PORT_NULL) {
+            if (lastErr_.empty()) lastErr_ = "process not attached";
+            return false;
+        }
+        if (size == 0) return true;
+        if (!out) {
+            lastErr_ = "null output buffer";
+            return false;
+        }
+        if (va < kMacMinValidVa) {
+            lastErr_ = "read at " + Hex(va) + " rejected (near-null address)";
+            return false;
+        }
+        if (va > UINT64_MAX - (u64)size) {
+            lastErr_ = "read at " + Hex(va) + " overflows the address range";
+            return false;
+        }
+
+        u8* dst = (u8*)out;
+        size_t done = 0;
+        while (done < size) {
+            mach_vm_size_t got = 0;
+            const kern_return_t kr = ::mach_vm_read_overwrite(
+                task_, (mach_vm_address_t)(va + (u64)done),
+                (mach_vm_size_t)(size - done),
+                (mach_vm_address_t)(uintptr_t)(dst + done), &got);
+            if (kr != KERN_SUCCESS || got == 0) {
+                memset(dst + done, 0, size - done);
+                lastErr_ = "mach_vm_read_overwrite failed at " + Hex(va + (u64)done) +
+                           ": " + MachErrorText(kr) + " (unmapped or protected range)";
+                return false;
+            }
+            done += (size_t)got;
+        }
+        return true;
+    }
+
+    bool Write(u64 va, const void* data, size_t size) override {
+        if (!ok_ || task_ == MACH_PORT_NULL) {
+            if (lastErr_.empty()) lastErr_ = "process not attached";
+            return false;
+        }
+        if (size == 0) return true;
+        if (!data) {
+            lastErr_ = "null input buffer";
+            return false;
+        }
+        if (va < kMacMinValidVa) {
+            lastErr_ = "write at " + Hex(va) + " rejected (near-null address)";
+            return false;
+        }
+        if (va > UINT64_MAX - (u64)size) {
+            lastErr_ = "write at " + Hex(va) + " overflows the address range";
+            return false;
+        }
+
+        // sayfa tabanli: koruma sorgula -> VM_PROT_COPY ile yazilabilir yap ->
+        // mach_vm_write -> best-effort eski korumayi geri koy (Windows dali
+        // VirtualProtectEx onarimiyla ayni desen)
+        vm_size_t ps = (vm_size_t)::sysconf(_SC_PAGESIZE);
+        if (!ps) ps = 4096;
+        const mach_vm_address_t pageFirst = va & ~(mach_vm_address_t)(ps - 1);
+        const mach_vm_address_t pageLast  = (va + (u64)size + (u64)ps - 1) & ~(mach_vm_address_t)(ps - 1);
+
+        bool protectOk = true;
+        for (mach_vm_address_t p = pageFirst; p <= pageLast; p += ps) {
+            // orijinal korumayi sorgula
+            vm_address_t probe = (vm_address_t)p;
+            vm_size_t rsize = 0;
+            vm_region_basic_info_data_64_t info{};
+            mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t objname = MACH_PORT_NULL;
+            vm_prot_t orig = VM_PROT_NONE;
+            if (::mach_vm_region(task_, &probe, &rsize, VM_REGION_BASIC_INFO_64,
+                                 (vm_region_info_t)&info, &cnt, &objname) == KERN_SUCCESS)
+                orig = info.protection;
+            const kern_return_t pr = ::mach_vm_protect(task_, p, (vm_size_t)ps, false,
+                                                       orig | VM_PROT_WRITE | VM_PROT_COPY);
+            if (pr != KERN_SUCCESS) protectOk = false;
+        }
+
+        // yazim: sayfa sinirlarina parcali (mach_vm_write guvenli parcaklik)
+        const u8* src = (const u8*)data;
+        kern_return_t wr = KERN_SUCCESS;
+        for (u64 off = 0; off < (u64)size && wr == KERN_SUCCESS; ) {
+            const u64 cur = va + off;
+            const u64 chunk = std::min<u64>((u64)size - off, ps - (cur & (u64)(ps - 1)));
+            wr = ::mach_vm_write(task_, (mach_vm_address_t)cur,
+                                 (vm_offset_t)(uintptr_t)(src + off),
+                                 (mach_msg_type_number_t)chunk);
+            off += chunk;
+        }
+
+        // best-effort geri koyma (kullanici sayfasindan modul .text'e yazi pencerisi)
+        for (mach_vm_address_t p = pageFirst; p <= pageLast; p += ps) {
+            vm_address_t probe = (vm_address_t)p;
+            vm_size_t rsize = 0;
+            vm_region_basic_info_data_64_t info{};
+            mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t objname = MACH_PORT_NULL;
+            if (::mach_vm_region(task_, &probe, &rsize, VM_REGION_BASIC_INFO_64,
+                                 (vm_region_info_t)&info, &cnt, &objname) == KERN_SUCCESS) {
+                // VM_PROT_COPY isaretli bolgeleri geri yazarken sadelestir:
+                // COW yapraklarindan kalan "private" korumayi eski haline yaklastir
+                (void)::mach_vm_protect(task_, p, (vm_size_t)ps, false, info.protection);
+            }
+        }
+
+        if (wr != KERN_SUCCESS) {
+            lastErr_ = "mach_vm_write failed at " + Hex(va) + ": " + MachErrorText(wr);
+            return false;
+        }
+        if (!protectOk)
+            Log::Warn("write completed but page-protection repair was partial at " + Hex(va));
+        return true;
+    }
+
+    std::vector<ModuleInfo> Modules() override {
+        if (mods_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        return mods_;
+    }
+
+    u64 MainModuleBase() override {
+        if (mods_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        return mainBase_;
+    }
+
+    std::string TargetName() override {
+        if (targetName_.empty() && ok_ && enumAttempts_ < 2) EnumModules();
+        if (!targetName_.empty()) return targetName_;
+        return "pid:" + std::to_string(pid_);
+    }
+
+    bool IsLiveProcess() const override { return true; }
+
+    bool IsOK() const override {
+        if (!ok_ || task_ == MACH_PORT_NULL) return false;
+        // task portu oluyorsa pid_for_task basarisiz doner (PID-reuse kaygisiz:
+        // porta tutunan proses nesnesi baska bir pid'e donemez)
+        int p = 0;
+        return ::pid_for_task(task_, &p) == KERN_SUCCESS && p == (int)pid_;
+    }
+
+    std::string LastError() const override { return lastErr_; }
+
+    // fabrika yardimcisi (IMemoryReader parcasi degil)
+    void SetError(const std::string& m) { lastErr_ = m; }
+
+private:
+    void EnumModules() {
+        mods_.clear();
+        mainBase_ = 0;
+        enumAttempts_++;
+
+        // PROC_PIDREGIONPATHINFO yuruyusu: address -> (base, size, prot, path)
+        // Linux maps analiziyle ayni politika: path'i olan VE en az bir
+        // VM_PROT_EXECUTE bolgesi olan dosyalar modul sayilir (salt-veri
+        // eslemeler atlanir); min-baslangic taban, max-son boy.
+        struct Acc { u64 minStart = 0; u64 maxEnd = 0; };
+        std::map<std::string, Acc> byPath;
+        std::set<std::string> execPaths;
+        u64 firstExecStart = 0;
+
+        u64 addr = 0;
+        size_t walked = 0;
+        while (walked++ < kMacMaxRegions) {
+            proc_regionwithpathinfo rwp{};
+            const int got = ::proc_pidinfo((int)pid_, PROC_PIDREGIONPATHINFO,
+                                           (u64)addr, &rwp, sizeof(rwp));
+            if (got != (int)sizeof(rwp)) break; // son bolge veya hata
+            const u64 base = rwp.prp_prinfo.pri_base_address;
+            const u64 size = rwp.prp_prinfo.pri_size;
+            const vm_prot_t prot = rwp.prp_prinfo.pri_protection;
+            if (!base || !size) break;
+            const char* p = rwp.prp_vip.vip_path;
+            const std::string path = (p && p[0]) ? std::string(p) : std::string();
+            if (prot & VM_PROT_EXECUTE) {
+                if (!firstExecStart) firstExecStart = base;
+                if (!path.empty()) execPaths.insert(path);
+            }
+            if (!path.empty()) {
+                Acc& a = byPath[path];
+                if (!a.minStart || base < a.minStart) a.minStart = base;
+                if (base + size > a.maxEnd) a.maxEnd = base + size;
+            }
+            const u64 next = base + size;
+            if (next <= addr) break; // guvenlik: ilerleme yoksa dur
+            addr = next;
+            if (byPath.size() >= kMacMaxModules) break;
+        }
+
+        for (const auto& kv : byPath) {
+            if (!execPaths.count(kv.first)) continue; // kodu olmayan esleme modul degil
+            ModuleInfo mi;
+            mi.name = MacBaseName(kv.first);
+            mi.base = kv.second.minStart;
+            const u64 span = kv.second.maxEnd - kv.second.minStart;
+            mi.size = (span > 0xFFFFFFFFull) ? 0xFFFFFFFFull : (u32)span;
+            mods_.push_back(std::move(mi));
+        }
+
+        std::sort(mods_.begin(), mods_.end(),
+                  [](const ModuleInfo& a, const ModuleInfo& b) { return a.base < b.base; });
+
+        // ana modul tabani: exe yoluna ait ilk bolge; yoksa ilk calisir bolge
+        if (!exePath_.empty()) {
+            const auto it = byPath.find(exePath_);
+            if (it != byPath.end()) mainBase_ = it->second.minStart;
+        }
+        if (!mainBase_) mainBase_ = firstExecStart;
+
+        if (targetName_.empty()) targetName_ = MacBaseName(exePath_);
+    }
+
+    task_t      task_ = MACH_PORT_NULL;
+    u32         pid_ = 0;
+    bool        ok_ = false;
+    int         enumAttempts_ = 0;
+    u64         mainBase_ = 0;
+    std::string exePath_;
+    std::string targetName_;
+    std::string lastErr_;
+    std::vector<ModuleInfo> mods_;
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// CreateProcessReader - fabrika (MemoryReader.h'de deklare)
+// ---------------------------------------------------------------------------
+std::unique_ptr<IMemoryReader> CreateProcessReader(const std::string& procName, u32 pid, bool kernelAssisted) {
+    if (kernelAssisted)
+        Log::Warn("--kernel macOS'ta yok sayildi (okuma task_for_pid + mach_vm_read uzerinden)");
+
+    u32 targetPid = pid;
+    if (!targetPid) {
+        if (procName.empty()) {
+            auto r = std::make_unique<MachReader>();
+            r->SetError("no target specified: use --process <name> or --pid <n>");
+            Log::Err("%s", r->LastError().c_str());
+            return r;
+        }
+        // proc_listpids + proc_pidpath substring taramasi (case-insensitive)
+        const std::string want = str::Lower(procName);
+        const u32 self = (u32)::getpid();
+        std::vector<std::pair<u32, std::string>> visible; // not-found yardimcisi icin
+        const int n = ::proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);
+        if (n > 0) {
+            std::vector<pid_t> pids((size_t)n / sizeof(pid_t) + 1, 0);
+            const int got = ::proc_listpids(PROC_ALL_PIDS, 0, pids.data(),
+                                            (int)(pids.size() * sizeof(pid_t)));
+            if (got > 0) {
+                const size_t count = (size_t)got / sizeof(pid_t);
+                for (size_t i = 0; i < count; i++) {
+                    const pid_t p = pids[i];
+                    if (p <= 0 || (u32)p == self) continue;
+                    char path[PROC_PIDPATHINFO_MAXSIZE];
+                    if (::proc_pidpath(p, path, sizeof(path)) <= 0) continue;
+                    visible.push_back({ (u32)p, MacBaseName(path) });
+                    if (str::Lower(MacBaseName(path)).find(want) != std::string::npos) {
+                        targetPid = (u32)p;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!targetPid) {
+            std::string msg = "no process matching '" + procName + "' found; running processes (first 15):";
+            size_t shown = 0;
+            for (const auto& e : visible) {
+                if (shown == 15) {
+                    msg += "\n  ... (use --pid <n> to attach to a specific process)";
+                    break;
+                }
+                msg += "\n  pid " + std::to_string(e.first) + "  " + e.second;
+                shown++;
+            }
+            if (!shown) msg += "\n  (no visible processes; root may be required)";
+            auto r = std::make_unique<MachReader>();
+            r->SetError(msg);
+            Log::Err("%s", r->LastError().c_str());
+            return r;
+        }
+    }
+
+    auto reader = std::make_unique<MachReader>(targetPid);
+    if (!reader->IsOK())
+        Log::Err("%s", reader->LastError().c_str());
+    return reader;
+}
+
+// ---------------------------------------------------------------------------
+// ListLiveProcesses - canli proses listesi (--list-processes / serve /api/processes)
+// ---------------------------------------------------------------------------
+std::vector<ProcessListEntry> ListLiveProcesses(bool deepScan, size_t maxDeep) {
+    (void)deepScan; // deep UE surum taramasi macOS v1'de yok (bkz. baslik notu)
+    (void)maxDeep;
+    std::vector<ProcessListEntry> out;
+
+    const int n = ::proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0);
+    if (n <= 0) return out;
+    std::vector<pid_t> pids((size_t)n / sizeof(pid_t) + 1, 0);
+    const int got = ::proc_listpids(PROC_ALL_PIDS, 0, pids.data(),
+                                    (int)(pids.size() * sizeof(pid_t)));
+    if (got <= 0) return out;
+    const size_t count = (size_t)got / sizeof(pid_t);
+
+    for (size_t i = 0; i < count; i++) {
+        const pid_t p = pids[i];
+        if (p <= 0) continue;
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        if (::proc_pidpath(p, path, sizeof(path)) <= 0) continue; // kernel thread / gorunmez
+        ProcessListEntry e;
+        e.pid = (u32)p;
+        e.name = MacBaseName(path);
+        if (e.name.empty()) continue;
+
+        // ipucu kurallari (Linux tabanli ile ayni sira)
+        const std::string pathLower = str::Lower(path);
+        if (pathLower.find("gameassembly") != std::string::npos) {
+            e.hint = "Unity IL2CPP";
+            e.hintDetail = "module GameAssembly*";
+        } else if (e.name.find("UnrealEditor") != std::string::npos) {
+            e.hint = "UE Editor";
+            e.hintDetail = "image name UnrealEditor*";
+        } else if (e.name.find("-Shipping") != std::string::npos) {
+            e.hint = "UE";
+            e.hintDetail = "image name *-Shipping*";
+        }
+
+        // attachable: task_for_pid denemesi tahrik edici (TCC/entitlement
+        // uyarilari) oldugundan bilerek deneme yapilmaz; attach girisimi
+        // CreateProcessReader icinde aciklayan bir hata uretir
+        e.attachable = false;
+        out.push_back(std::move(e));
+    }
+
+    std::sort(out.begin(), out.end(),
+              [](const ProcessListEntry& a, const ProcessListEntry& b) { return a.pid < b.pid; });
+    return out;
+}
+
+} // namespace dumper
+
+#else // !defined(_WIN32) && !defined(__linux__) && !defined(__APPLE__)
+
+// Linux and macOS have their own process reader backends above (#elif
+// __linux__ / #elif __APPLE__). The Win32 reader backends remain Windows-only
+// (see CMakeLists.txt); the remaining hosts (BSD etc.) keep the inert stubs.
 namespace dumper {
 
 std::unique_ptr<IMemoryReader> CreateProcessReader(const std::string& procName, u32 pid, bool kernelAssisted) {
     (void)procName;
     (void)pid;
     (void)kernelAssisted;
-    Log::Err("process mode requires a Windows or Linux build (no process reader backend on this host)");
+    Log::Err("process mode requires a Windows, Linux or macOS build (no process reader backend on this host)");
     return nullptr;
 }
 
