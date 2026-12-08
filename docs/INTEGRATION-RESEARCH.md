@@ -124,8 +124,17 @@ three.js WebGL görüntüleyici ("Mesh" sekmesi; orbit/wireframe/bölüm
 görünürlüğü) + kardes .uexp birleşik akis + epic sürüm eşiği düzeltmesi
 (TemplateIndex=508, StructGuid=441, PropertyGuid=503, InnerArrayTag=500 —
 3 bağımsız kaynak çapraz-dogrulandı) + paket-özeti custom version çözümü.
-Kalan: faz 3b SkeletalMesh tam serileştirme (FSkeletalMeshRenderData/
-chunks/skin weights — ayrı araştırma turu).
+**DURUM 0.7.5:** faz 3b "SkeletalMesh tam serileştirme" TAMAMLANDI (bkz.
+CAPABILITIES 1.39): USkeletalMesh post-props üst yürüyüşü (ImportedBounds +
+SkeletalMaterials raw + FReferenceSkeleton kemik/pozlar) + FSkeletalMeshRenderData
+yolu (SerializeRenderItem yeni+legacy, SerializeStreamedData 13 aşama birebir:
+FMultisizeIndexContainer + pozisyon/tangent/UV/renk bufferlari +
+FSkinWeightVertexBuffer 3 duzen (4.24 öncesi / 4.24-4.26 / 4.26+
+UnlimitedBoneInfluences değişken lookup) + adjacency + cloth + skin weight
+profiles + ray tracing + morph buffers + vertex attributes + half edges) +
+BoneMap üzerinden ref-skeleton joint çözümü + GLB skin (JOINTS_0/WEIGHTS_0 +
+inverseBindMatrices + bone node hiyerarşisi) + web viewer iskelet üstü çizimi
+(SkeletonHelper). Bu depo için açık madde KALMADI.
 
 ---
 

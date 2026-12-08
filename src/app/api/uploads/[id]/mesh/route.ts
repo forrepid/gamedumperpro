@@ -21,6 +21,7 @@ import { db } from "@/lib/db";
 import { parseUassetDeepInfo } from "@/lib/analysis/ueasset";
 import { parseUsmap } from "@/lib/analysis/usmap";
 import { parseUassetMesh, meshToGlb, meshToObj } from "@/lib/analysis/mesh";
+import type { MeshBonePoseX } from "@/lib/analysis/mesh";
 import type { UsmapInfo } from "@/lib/analysis/types";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +30,24 @@ const VIEW_VERTEX_CAP = 400_000; // JSON yuku icin varsayilan vertex kepenki
 
 function b64FromView(arr: Float32Array | Uint32Array | Uint8Array): string {
   return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString("base64");
+}
+
+/** bind pozlari duz float akisine acar (kemik basina 10: quat xyzw + trans xyz + scale xyz) */
+function skelPosesToFloats(poses: MeshBonePoseX[]): Float32Array {
+  const out = new Float32Array(poses.length * 10);
+  poses.forEach((p, i) => {
+    out[i * 10] = p.rotation[0];
+    out[i * 10 + 1] = p.rotation[1];
+    out[i * 10 + 2] = p.rotation[2];
+    out[i * 10 + 3] = p.rotation[3];
+    out[i * 10 + 4] = p.translation[0];
+    out[i * 10 + 5] = p.translation[1];
+    out[i * 10 + 6] = p.translation[2];
+    out[i * 10 + 7] = p.scale[0];
+    out[i * 10 + 8] = p.scale[1];
+    out[i * 10 + 9] = p.scale[2];
+  });
+  return out;
 }
 
 export async function GET(
@@ -208,6 +227,13 @@ export async function GET(
     }
     const cappedIdx = lod.indices.slice(0, Math.floor(idxLimit / 3) * 3);
     const cappedCol = lod.colors && lod.colors.length === lod.vertexCount * 4 ? lod.colors.slice(0, VIEW_VERTEX_CAP * 4) : undefined;
+    const cappedInf =
+      lod.influences && lod.influences.joints.length === lod.vertexCount * 4
+        ? {
+            joints: lod.influences.joints.slice(0, VIEW_VERTEX_CAP * 4),
+            weights: lod.influences.weights.slice(0, VIEW_VERTEX_CAP * 4),
+          }
+        : undefined;
     viewLod = {
       ...lod,
       vertexCount: VIEW_VERTEX_CAP,
@@ -219,6 +245,7 @@ export async function GET(
       indices: cappedIdx,
       colors: cappedCol,
       sections: cappedIdx.length === lod.indices.length ? lod.sections : [],
+      ...(cappedInf ? { influences: cappedInf } : {}),
     };
   }
 
@@ -234,6 +261,8 @@ export async function GET(
     indices32: l.indices32,
     maxDeviation: l.maxDeviation,
     sections: l.sections,
+    hasSkin: !!l.influences,
+    hasRequiredBones: !!l.requiredBones,
   }));
 
   const view = viewLod
@@ -249,6 +278,28 @@ export async function GET(
         uvsB64: viewLod.uvs.length > 0 ? b64FromView(viewLod.uvs) : null,
         colorsB64: viewLod.colors && viewLod.colors.length > 0 ? b64FromView(viewLod.colors) : null,
         indicesB64: b64FromView(viewLod.indices),
+        // faz 3b: skeletal payload (kemikler + bind pozlari + skin agirliklari)
+        bones: result.bones,
+        materials: result.materials,
+        bounds: result.bounds,
+        bonePosesB64:
+          viewLod.influences && result.bonePoses && result.bonePoses.length > 0
+            ? b64FromView(skelPosesToFloats(result.bonePoses))
+            : null,
+        influencesB64:
+          viewLod.influences && viewLod.influences.joints.length === viewLod.vertexCount * 4
+            ? {
+                // joints: u16 -> ayni baytlarin u32 gorunumu (element = length/2)
+                jointsB64: b64FromView(
+                  new Uint32Array(
+                    viewLod.influences.joints.buffer,
+                    viewLod.influences.joints.byteOffset,
+                    viewLod.influences.joints.length >> 1,
+                  ),
+                ),
+                weightsB64: b64FromView(viewLod.influences.weights),
+              }
+            : null,
       }
     : null;
 
@@ -262,6 +313,8 @@ export async function GET(
       totalVertices: result.totalVertices,
       totalTriangles: result.totalTriangles,
       complete: result.complete,
+      boneCount: result.bones?.length,
+      materialCount: result.materials?.length,
       lods: lodSummaries,
     },
     uexp: uexpMeta,

@@ -1609,7 +1609,7 @@ function ResultPanel({
                 Asset ({r.assetDeep.exportCount})
               </TabsTrigger>
             )}
-            {r.meshProbe?.kind === "staticmesh" && (
+            {r.meshProbe && r.meshProbe.kind !== "none" && (
               <TabsTrigger value="mesh" className={TRIGGER_CLS}>
                 <Boxes className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
                 Mesh
@@ -2701,7 +2701,7 @@ function ResultPanel({
           )}
 
           {/* ---------- ASSET DERINLIGI (0.7.0) ---------- */}
-          {r.meshProbe?.kind === "staticmesh" && (
+          {r.meshProbe && r.meshProbe.kind !== "none" && (
             <TabsContent value="mesh" className="mt-4">
               <MeshPanel uploadId={detail.upload.id} probe={r.meshProbe} />
             </TabsContent>
@@ -5660,6 +5660,8 @@ interface MeshApiPayload {
     totalVertices: number;
     totalTriangles: number;
     complete: boolean;
+    boneCount?: number;
+    materialCount?: number;
     lods: {
       lodIndex: number;
       vertexCount: number;
@@ -5671,6 +5673,7 @@ interface MeshApiPayload {
       hasColors: boolean;
       indices32: boolean;
       maxDeviation?: number;
+      hasSkin?: boolean;
       sections: {
         materialIndex: number;
         firstIndex: number;
@@ -5682,6 +5685,11 @@ interface MeshApiPayload {
         bForceOpaque?: boolean;
         bVisibleInRayTracing?: boolean;
         bAffectDistanceFieldLighting?: boolean;
+        boneMap?: number[];
+        baseVertexIndex?: number;
+        numSectionVertices?: number;
+        maxBoneInfluences?: number;
+        bDisabled?: boolean;
       }[];
     }[];
   };
@@ -5702,12 +5710,20 @@ interface MeshApiPayload {
       maxVertexIndex: number;
       bEnableCollision: boolean;
       bCastShadow: boolean;
+      boneMap?: number[];
+      baseVertexIndex?: number;
+      numSectionVertices?: number;
+      maxBoneInfluences?: number;
+      bDisabled?: boolean;
     }[];
     positionsB64: string;
     normalsB64: string | null;
     uvsB64: string | null;
     colorsB64: string | null;
     indicesB64: string;
+    bones?: { name: string; parentIndex: number }[];
+    bonePosesB64?: string | null;
+    influencesB64?: { jointsB64: string; weightsB64: string } | null;
   } | null;
 }
 
@@ -5741,11 +5757,10 @@ function MeshPanel({
     };
   }, [uploadId, lod, reloadKey]);
 
-  if (probe.kind === "skeletalmesh") {
+  if (probe.kind === "skeletalmesh" && data && data.ok === false && data.error) {
     return (
       <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
-        SkeletalMesh tespit edildi ({probe.exportName}) - tam serilestirme ayri tur (faz 3b); su an yalnizca
-        StaticMesh WebGL onizlemesi var.
+        SkeletalMesh serilestirme basarisiz ({probe.exportName}): {data.error}
       </div>
     );
   }
@@ -5761,6 +5776,21 @@ function MeshPanel({
         <MiniStat label="Vertex" value={mesh ? mesh.totalVertices.toLocaleString("tr-TR") : "-"} />
         <MiniStat label="Ucgen" value={mesh ? mesh.totalTriangles.toLocaleString("tr-TR") : "-"} />
       </div>
+
+      {mesh && mesh.className === "SkeletalMesh" && (
+        <div className="flex flex-wrap gap-2 text-[11px]">
+          <span className="rounded border border-fuchsia-500/40 bg-fuchsia-500/10 px-2 py-1 text-fuchsia-300">SkeletalMesh (faz 3b)</span>
+          {mesh.boneCount !== undefined && (
+            <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-300">{mesh.boneCount} kemik (ref-skeleton)</span>
+          )}
+          {mesh.materialCount !== undefined && mesh.materialCount > 0 && (
+            <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-300">{mesh.materialCount} materyal slotu</span>
+          )}
+          {mesh.lods.some((l) => l.hasSkin) && (
+            <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-emerald-300">skin agirliklari cozuldu (GLB JOINTS_0/WEIGHTS_0)</span>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div className="flex h-[420px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950/60">

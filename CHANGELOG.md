@@ -1,6 +1,101 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.5] — 2026-12-09
+
+### Eklendi — D-4 faz 3b tamamlandı: SkeletalMesh tam serileştirme (ref-skeleton + skin weights + GLB skin)
+
+**Neden:** 6-depo entegrasyonunun (D-1..D-6) geriye kalan SON açık maddesi:
+D-4 faz 3b "SkeletalMesh tam serileştirme (FSkeletalMeshRenderData / chunks /
+skin weights — ayrı araştırma turu)". Referans doğrulaması upstream master
+kaynak incelemesiyle yapıldı (kod kopyalaması yok, format davranışı referans):
+
+- **FabianFG/CUE4Parse** (FModel'in parse katmanı; /tmp sparse-clone ile
+  birebir incelendi): `USkeletalMesh.cs` (post-props sırası: strip bayrakları +
+  ImportedBounds (FBoxSphereBounds, LWC farkındalı) + SkeletalMaterials raw dizi
+  + FReferenceSkeleton + bCooked + LOD'lar + numInlinedLODs/numNonOptionalLODs +
+  dummyObjs + bEnablePerPolyCollision→BodySetup), `FStaticLODModel.cs`
+  (SerializeRenderItem yeni format: strip + bIsLODCookedOut/bInlined +
+  RequiredBones + Sections + ActiveBoneIndices + buffersSize + inline
+  SerializeStreamedData ya da FByteBulkData+SerializeAvailabilityInfo;
+  SerializeRenderItem_Legacy < 4.24: sections→indices→bones→buffers→adjacency→
+  cloth→profiles; SerializeStreamedData 13 aşama: FMultisizeIndexContainer +
+  FPositionVertexBuffer + FStaticMeshVertexBuffer + FSkinWeightVertexBuffer +
+  FColorVertexBuffer + adjacency (UE5Release < RemovingTessellation) +
+  FSkeletalMeshVertexClothBuffer + FSkinWeightProfilesData + ray tracing
+  (4.27+; UE5.6+ offline header) + morph vertex info buffers
+  (UE5SpecialProject ≥ 7; tüm UE5) + vertex attribute map (UE5Main ≥ 113; 5.3+)
+  + half edge buffer (Fortnite ≥ 134; 5.4+)),
+  `FSkelMeshSection.cs` (MaterialIndex i16 + RecomputeTangentCustomVersion
+  bool/mask + bCastShadow + bVisibleInRayTracing (UE5Main ≥ 54) +
+  BaseVertexIndex + ClothMappingDataLODs (AddClothMappingLODBias 15:
+  tek/katmanlı) + BoneMap u16[] + MaxBoneInfluences (UE5Main ≥ 123 packed) +
+  FClothingSectionData (FGuid+i32 = 20B) + DupVert blokları (UE4.23
+  class-strip(1)) + bDisabled (ReleaseVer ≥ 12)),
+  `FSkinWeightVertexBuffer.cs` (3 düzen: < 4.24 bExtra+numVertices / 4.24-4.26
+  +Stride / 4.26+ UnlimitedBoneInfluences (AnimVer ≥ 5) bVariable+maxInf+
+  numBones+numVertices+16bitBoneIndex+16bitBoneWeight (UE5Main ≥ 90; 5.2+) +
+  ham blob bulk + lookup (değişken: offset=Lookup[i]>>8, adet=Lookup[i]&0xFF)),
+  `FSkinWeightInfo.cs`, `FMultisizeIndexContainer.cs` (dataSize u8 2/4),
+  `FReferenceSkeleton.cs` + `FMeshBoneInfo.cs` (FName+ParentIndex; FTransform
+  pozlar FReal=LWC'de double; name->index map 310+), `FSkeletalMaterial.cs`
+  (CoreVer SkeletalMaterialEditorDataStripping 4.25+ imported-slot bayrağı),
+  `FMeshToMeshVertData.cs` (UE4 64B / UE5 LWC 112B — FVector4 FReal),
+  `FSkinWeightProfilesData.cs` + `FRuntimeSkinWeightProfileData.cs` (4.26+
+  yeni düzen), `FSkeletalMeshAttributeVertexBuffer.cs`,
+  `FSkeletalMeshHalfEdgeBuffer.cs`, `FMorphTargetVertexInfoBuffers.cs`,
+  `FSkeletalMeshVertexClothBuffer.cs` + Versions/* (FSkeletalMeshCustomVersion
+  GUID D78A4A00 Get() düşüşleri, FAnimObjectVersion, FUE5MainStreamObjectVersion
+  düşüşleri, FFortniteMainBranchObjectVersion, FReleaseObjectVersion,
+  FRecomputeTangentCustomVersion, FCoreObjectVersion,
+  FUE5SpecialProjectStreamObjectVersion) + VersionContainer.cs bool haritası
+  ("SkeletalMesh.UseNewCookedFormat" = ≥ 4.24; "SkeletalMesh.HasRayTracingData"
+  = ≥ 4.27).
+- **Skin joint çözümü:** ham skin-weight bone indeksleri section yerelidir
+  (4.13+ CombineSectionWithChunk); CUE4Parse
+  `CUE4Parse-Conversion/Dto/MeshLodDto.SkeletalMesh.cs` ile aynı yöntem:
+  vertex → owning section (BaseVertexIndex + NumVertices aralığı) →
+  BoneMap[idx] → ref-skeleton joint. 4-slot normalize (ağırlık en-yüksek 4
+  influens seçimi; u8/u16 ağırlık normalize).
+
+**Web platformu:**
+
+- **mesh.ts (faz 3b):** parseUassetMesh SkeletalMesh yolu +
+  parseSkeletalRenderData + parseSkeletalMaterial + parseReferenceSkeleton +
+  parseSkelSectionRenderItem + parseMultisizeIndexContainer +
+  parseSkinWeightVertexBuffer + decodeSkinWeights + buildInfluences +
+  parseClothVertexBuffer + parseSkinWeightProfilesData + parseSkelStreamedData +
+  skipSkelAvailabilityMeta (FSkinWeightVertexBuffer.MetadataSize birebir) +
+  parseSkelLodRenderItem / parseSkelLodRenderItemLegacy. MeshVersionGates'e
+  skelCustom/animVer/ue5MainVer/fortniteVer/releaseObjVer/recomputeVer/coreVer/
+  specialVer/useNewSkelCookedFormat/filterEditorOnly eklendi (+8 GUID); kepenkler
+  ve asla-throw politikası korunur; eski model formatı (< 4.19) ve editor paket
+  (editor verisi stripped değil) için dürüst duruş.
+- **GLB skin (skinned mesh export):** JOINTS_0 (u16 VEC4) + WEIGHTS_0 (f32
+  VEC4) + skins[0] inverseBindMatrices (bind pozlardan global zincir tersi;
+  kolon-major MAT4) + bone node hiyerarşisi (translation/rotation/scale +
+  children) + mesh node'larına skin bağlama; meshToGlb tutarlılık kontrolü.
+- **/api/uploads/[id]/mesh route:** view'e bones/materials/bounds +
+  bonePosesB64 (kemik başına 10 f32) + influencesB64; vertex kepenkinde
+  influences eş-kesim; mesh özetine boneCount/materialCount + LOD'lara hasSkin.
+- **UI:** mesh-viewer.tsx iskelet bind-poz üstü çizim (THREE.Bone hiyerarşisi +
+  SkeletonHelper, mesh ile aynı Z-up→Y-up), "Iskelet" açma/kapama, ref-skeleton
+  bone listesi (kaydırılabilir) + skin özeti (maks influens / çok-influenslu
+  vertex sayımı); analyzer.tsx MeshPanel SkeletalMesh rozetleri (kemik/materyal/
+  skin) + Mesh sekmesi artık SkeletalMesh'te de açılıyor (eski "faz 3b ayrı tur"
+  uyarısı kaldırıldı).
+
+**Doğrulama:** scripts/verify-skeletal.ts 41 PASS / 0 FAIL (F1 UE4.27 yeni
+format birebir — 8v/12t, 2 kemik root/child, BoneMap joint çözümü, ağırlık
+normalize, GLB skins/JOINTS_0/WEIGHTS_0/IBM/bone-node'ler; F2 .uasset+.uexp
+split; F3 UE5.3 LWC double FTransform + yeni weight düzeni + morph bayrağı;
+F4 UE4.22 legacy SerializeRenderItem_Legacy + eski weight düzeni + renk
+buffer'ı). Regresyon: scripts/verify-mesh.ts 32 PASS / 0 FAIL. tsc/eslint temiz.
+
+**Durum:** D-1..D-6 (6-depo entegrasyonu) tamamlandı — açık madde kalmadı
+(CAPABILITIES 1.39 + 2.4-D; INTEGRATION-RESEARCH.md D-4 güncellendi).
+
+
 ## [0.7.4] — 2026-12-08
 
 ### Eklendi — D-4 faz 3 tamamlandı: WebGL mesh önizleme (FModel/Snooper web karşılığı) + Epic sürüm eşiği düzeltmesi

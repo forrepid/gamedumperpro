@@ -1206,6 +1206,104 @@ konsol hatasiz).
 
 ---
 
+### 1.39 D-4 faz 3b (0.7.5): SkeletalMesh tam serilestirme - ref-skeleton + skin weights + GLB skin (YENI - TAMAMLANDI)
+
+D-4'un SON acik maddesi (faz 3b "SkeletalMesh tam serilestirme - ayri arastirma
+turu"). Upstream dogrulamasi birebir kaynak incelemesiyle yapildi (kod kopyalamasi
+yok, format davranisi referans) - FabianFG/CUE4Parse master:
+`USkeletalMesh.cs` (post-props sirasi: strip bayraklari + ImportedBounds
+(FBoxSphereBounds, LWC farkindali) + SkeletalMaterials (raw dizi; EditorVer
+RefactorMeshEditorMaterials + CoreVer SkeletalMaterialEditorDataStripping 4.25+
+imported-slot bayragi + RenderingVer TextureStreamingMeshUVChannelData
+FMeshUVChannelInfo) + FReferenceSkeleton (FMeshBoneInfo: FName+ParentIndex;
+BoneColor [SKELMESH_DRAWSKELTREEMANAGER, REFERENCE_SKELETON_REFACTOR) araligi;
+STORE_BONE_EXPORT_NAMES editor-only export adlari; FTransform pozlari
+(FQuat+FVector+FVector, FReal=LWC'de double); name->index map 310+)),
+`FStaticLODModel.cs` (SerializeRenderItem: strip + bIsLODCookedOut/bInlined +
+RequiredBones + Sections + ActiveBoneIndices + buffersSize + SerializeStreamedData
+[indices (FMultisizeIndexContainer), FPositionVertexBuffer, FStaticMeshVertexBuffer,
+FSkinWeightVertexBuffer, FColorVertexBuffer, adjacency (UE5Release <
+RemovingTessellation), FSkeletalMeshVertexClothBuffer (CompactClothVertexBuffer
+10+), FSkinWeightProfilesData, ray tracing (4.27+: UE5.6+ offline header,
+oncesi SkipFixedArray(1)), morph vertex info buffers (UE5SpecialProject >=
+SerializeSkeletalMeshMorphTargetRenderData; tum UE5 dusus), vertex attribute map
+(UE5Main >= SkeletalVertexAttributes 113; 5.3+), half edge buffer (Fortnite >=
+SkeletalHalfEdgeData 134; 5.4+)] + SerializeAvailabilityInfo meta atlama +
+SerializeRenderItem_Legacy [< 4.24: sections -> indices -> active/required bones
+-> buffers -> adjacency -> cloth -> profiles] + UE5.5+ NaniteResources durust
+durus), `FSkelMeshSection.cs` (SerializeRenderItem: MaterialIndex i16 + BaseIndex +
+NumTriangles + RecomputeTangentCustomVersion bool/mask + bCastShadow (EditorVer
+RefactorMeshEditorMaterials) + bVisibleInRayTracing (UE5Main
+SkelMeshSectionVisibleInRayTracingFlagAdded 54; 5.0+) + BaseVertexIndex +
+ClothMappingDataLODs (UE5Release AddClothMappingLODBias 15: tek/katmanli) +
+BoneMap u16[] + NumVertices + MaxBoneInfluences (UE5Main SkeletalMeshUnifiedBoneMap
+123 packed; 5.8+) + CorrespondClothAssetIndex + FClothingSectionData (FGuid+i32,
+20B) + DupVert bloklari (UE4.23 class-strip(1)) + bDisabled (ReleaseVer
+AddSkeletalMeshSectionDisable 12; 4.19+)), `FSkinWeightVertexBuffer.cs` (3 duzen:
+< 4.24 bExtra+numVertices; 4.24-4.26 +Stride; 4.26+ UnlimitedBoneInfluences
+(AnimVer 5) bVariable+maxInf+numBones+numVertices+16bitBoneIndex(AnimVer 4)+
+16bitBoneWeight(UE5Main IncreasedSkinWeightPrecision 90; 5.2+) + ham blob bulk +
+lookup strip+numLookup+bulk u32 (degisken: offset=Lookup[i]>>8, adet=Lookup[i]&0xFF);
+FSkinWeightInfo: inf x (u8|u16 idx + u8|u16 wt)), `FSkinWeightInfo.cs`,
+`FMultisizeIndexContainer.cs` (dataSize u8 2/4 + KEEP_SKEL_MESH_INDEX_DATA 283
+oncesi bOldNeedsCPUAccess), `FReferenceSkeleton.cs`, `FMeshBoneInfo.cs`,
+`FSkeletalMaterial.cs`, `FMeshToMeshVertData.cs` (3xFVector4(FReal=LWC'de
+32B)+short[4]+Weight+Padding: UE4 64B / UE5 LWC 112B), `FClothingSectionData.cs`,
+`FSkeletalMeshVertexClothBuffer.cs` (FClothBufferIndexMapping + AddClothMappingLODBias
+LODBiasStride), `FSkinWeightProfilesData.cs` + `FRuntimeSkinWeightProfileData.cs`
+(SKINWEIGHT_PROFILE_DATA_LAYOUT_CHANGES 519: 4.26+ BoneIDs/BoneWeights/NumWeights),
+`FSkeletalMeshAttributeVertexBuffer.cs` (4x i32), `FSkeletalMeshHalfEdgeBuffer.cs`
+(2x int dizi), `FMorphTargetVertexInfoBuffers.cs` (packed blob + FVector4 min/max
++ batch offsetleri + NumTotalBatches + precision'lar) + Versions/* esikleri
+(FSkeletalMeshCustomVersion GUID D78A4A00 Get() dususleri, FAnimObjectVersion,
+FUE5MainStreamObjectVersion Get() dususleri, FFortniteMainBranchObjectVersion,
+FReleaseObjectVersion, FRecomputeTangentCustomVersion, FCoreObjectVersion,
+FUE5SpecialProjectStreamObjectVersion) + VersionContainer.cs bool haritasi
+("SkeletalMesh.UseNewCookedFormat" = Game >= GAME_UE4_24;
+"SkeletalMesh.HasRayTracingData" = >= UE4.27;
+"SkeletalMesh.KeepMobileMinLODSettingOnDesktop" = false).
+
+**Web platformu:**
+
+- **mesh.ts (faz 3b):** parseUassetMesh SkeletalMesh yolu - parseSkeletalRenderData
+  (post-props ust yuruyus: strip + ImportedBounds + SkeletalMaterials raw +
+  FReferenceSkeleton + bCooked + LOD'lar + numInlinedLODs/numNonOptionalLODs +
+  dummyObjs + bEnablePerPolyCollision BodySetup; eski model formati < 4.19 ve
+  editor-stripped-degil paketlerde durust durus), parseSkelSectionRenderItem,
+  parseMultisizeIndexContainer, parseSkinWeightVertexBuffer (3 duzen + degisken
+  influens lookup acilimi), parseSkelStreamedData (13 asamali birebir yuruyus),
+  skipSkelAvailabilityMeta (FSkinWeightVertexBuffer.MetadataSize birebir + cloth
+  meta + profile adlari + UE5.6 RT header), buildInfluences (ham ciftleri 4-slot
+  normalize: agirlik en-yuksek 4 secim + BoneMap uzerinden ref-skeleton joint
+  cozumu - CUE4Parse MeshLodDto.SkeletalMesh.cs yontemi). MeshVersionGates'e
+  skelCustom/animVer/ue5MainVer/fortniteVer/releaseObjVer/recomputeVer/coreVer/
+  specialVer/useNewSkelCookedFormat/filterEditorOnly (PACKAGE_FilterEditorOnly)
+  eklendi; 8 yeni custom version GUID. Kepenkler ayni; asla-throw korunur.
+- **GLB skin:** JOINTS_0 (u16 VEC4) + WEIGHTS_0 (f32 VEC4) accessors + skins[0]
+  (inverseBindMatrices MAT4 - bind pozlardan global zincir tersi; kolon-major)
+  + bone node hiyerarsisi (translation/rotation/scale + children) + mesh
+  node'larina skin baglama. meshToGlb tip kontrolu: bones+bonePoses+influences
+  tutarliligini zorunlu kilar.
+- **/api/uploads/[id]/mesh route:** view'e bones/materials/bounds +
+  bonePosesB64 (kemik basina 10 f32) + influencesB64 (joints u32-view + weights)
+  ekledi; vertex kepenkinde influences es-kesim; mesh ozetine boneCount/
+  materialCount/hasSkin.
+- **UI (mesh-viewer.tsx):** iskelet bind-poz ustu cizim (THREE.Bone hiyerarsisi
+  + SkeletonHelper, mesh ile ayni Z-up->Y-up), "Iskelet" acma/kapama dugmesi,
+  ref-skeleton bone listesi (scrollable, max-h-40), skin ozeti (maks influens/
+  cok-influenslu vertex sayisi), bolum etiketlerinde numSectionVertices/bDisabled.
+  analyzer.tsx MeshPanel: SkeletalMesh rozetleri (kemik/materyal/skin) + tab
+  kosulu skeletal de kapsiyor + MeshApiPayload genisletildi.
+
+**Dogrulama:** scripts/verify-skeletal.ts 41 PASS / 0 FAIL (F1 UE4.27 yeni format
+birebir: 8v/12t, 2 kemik root/child, boneMap joint cozumu, agirlik normalize,
+GLB skins/JOINTS_0/WEIGHTS_0/IBM/bone-node'ler; F2 .uasset+.uexp split; F3
+UE5.3 LWC double FTransform + yeni weight duzeni + morph bayragi; F4 UE4.22
+legacy SerializeRenderItem_Legacy + eski weight duzeni + FColorVertexBuffer).
+Regresyon: scripts/verify-mesh.ts 32 PASS / 0 FAIL. tsc/eslint temiz.
+
+---
+
 ## 2. YAPILACAKLAR (yol haritasi)
 
 ### 2.1 Kisa vade
@@ -1363,7 +1461,7 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC2/BC3/BC4/BC5/**BC7/BC6H** + ETC1/ETC2 + **ASTC LDR**) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0 + 0.7.1 faz 2** (bkz. 1.35: BC7/BC6H bcdec-referans 905/905 vektor; ASTC Arm-referans 64/64 blok; HDR CEM gri kepenk) |
 | D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1 + 0.7.2 faz 2** (bkz. 1.34 + 1.36: Zydis v4.1.1 vendoring, `--asm`/`--asm-json`, blob dogrulamasi) |
 | D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi) | **TAMAMLANDI 0.7.0 + 0.7.2 faz 2/3 + 0.7.3 faz 4** (bkz. 1.36: Kismet bytecode okuyucu + .usmap sema okuyucu; bkz. 1.37: unversioned property yuruyusu - FUnversionedHeader fragment/zero-maske + schema-driven deger akisi + ozel struct formatlari + super sema zinciri + kardes usmap eslestirme UI rozetleri; 30 PASS fixture) |
-| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + WebGL mesh onizleme | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4 + 0.7.4 faz 3** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; bkz. 1.38: StaticMesh render data + GLB/OBJ + three.js WebGL goruntuleyici; SkeletalMesh tam serilestirme faz 3b - ayri arastirma turu) |
+| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + WebGL mesh onizleme | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4 + 0.7.4 faz 3 + 0.7.5 faz 3b** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; bkz. 1.38: StaticMesh render data + GLB/OBJ + three.js WebGL goruntuleyici; bkz. 1.39: SkeletalMesh tam serilestirme - ref-skeleton + skin weights (3 duzen) + BoneMap joint cozumu + GLB skin/IBM + iskelet ustu cizim; 41 PASS fixture) - **ACIK MADDE KALMADI** |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
 | D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |
 

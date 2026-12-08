@@ -1,10 +1,12 @@
 "use client";
 
 // ----------------------------------------------------------------------------
-// MeshViewer - UE StaticMesh WebGL 3D onizleme (D-4 faz 3; FModel/Snooper web
-// karsiligi). Three.js tabanli: orbit kontrol, wireframe, bolum görünürlügü,
-// Z-up -> Y-up donusumu, otomatik cerceveleme. View payload:
-// /api/uploads/[id]/mesh JSON yanitindaki base64 typed-array alanlari.
+// MeshViewer - UE StaticMesh/SkeletalMesh WebGL 3D onizleme (D-4 faz 3 + faz
+// 3b; FModel/Snooper web karsiligi). Three.js tabanli: orbit kontrol,
+// wireframe, bolum gorunurlugu, Z-up -> Y-up donusumu, otomatik cerceveleme.
+// faz 3b: iskelet bind-poz ustu cizim (SkeletonHelper) + bone listesi + skin
+// agirlik ozetleri. View payload: /api/uploads/[id]/mesh JSON yanitindaki
+// base64 typed-array alanlari.
 // ----------------------------------------------------------------------------
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -27,12 +29,21 @@ export interface MeshViewPayload {
     bCastShadow: boolean;
     bForceOpaque?: boolean;
     bVisibleInRayTracing?: boolean;
+    boneMap?: number[];
+    baseVertexIndex?: number;
+    numSectionVertices?: number;
+    maxBoneInfluences?: number;
+    bDisabled?: boolean;
   }[];
   positionsB64: string;
   normalsB64: string | null;
   uvsB64: string | null;
   colorsB64: string | null;
   indicesB64: string;
+  // faz 3b (SkeletalMesh): ref-skeleton + bind pozlari + skin agirliklari
+  bones?: { name: string; parentIndex: number }[];
+  bonePosesB64?: string | null; // kemik basina 10 f32: quat xyzw + trans xyz + scale xyz
+  influencesB64?: { jointsB64: string; weightsB64: string } | null;
 }
 
 function b64ToTypedArray(b64: string, kind: "f32" | "u32" | "u8"): Float32Array | Uint32Array | Uint8Array {
@@ -55,6 +66,7 @@ const SECTION_PALETTE = [0x34d399, 0xfbbf24, 0xf87171, 0x2dd4bf, 0xa78bfa, 0xf47
 export default function MeshViewer({ view }: { view: MeshViewPayload }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [wireframe, setWireframe] = useState(false);
+  const [showSkeleton, setShowSkeleton] = useState(true);
   const [hiddenSections, setHiddenSections] = useState<Set<number>>(new Set());
 
   const geometryMemo = useMemo<{ g: THREE.BufferGeometry | null; err: string | null }>(() => {
@@ -105,6 +117,63 @@ export default function MeshViewer({ view }: { view: MeshViewPayload }) {
     }
     return list;
   }, [geometry, view.sections.length, wireframe]);
+
+  // faz 3b: bind pozlar -> Bone hiyerarsisi (mesh ile ayni Z-up->Y-up donusumu)
+  const skeletonRoot = useMemo<{ root: THREE.Object3D | null; count: number }>(() => {
+    const bones = view.bones;
+    const posesB64 = view.bonePosesB64;
+    if (!bones || !posesB64 || bones.length === 0) return { root: null, count: 0 };
+    try {
+      const floats = b64ToTypedArray(posesB64, "f32") as Float32Array;
+      if (floats.length < bones.length * 10) return { root: null, count: 0 };
+      const threeBones: THREE.Bone[] = [];
+      for (let i = 0; i < bones.length; i++) {
+        const b = new THREE.Bone();
+        b.name = bones[i].name || `Bone_${i}`;
+        const o = i * 10;
+        b.position.set(floats[o + 4], floats[o + 5], floats[o + 6]);
+        b.quaternion.set(floats[o], floats[o + 1], floats[o + 2], floats[o + 3]);
+        b.scale.set(floats[o + 7] || 1, floats[o + 8] || 1, floats[o + 9] || 1);
+        threeBones.push(b);
+      }
+      let root: THREE.Bone | null = null;
+      for (let i = 0; i < bones.length; i++) {
+        const p = bones[i].parentIndex;
+        if (p >= 0 && p < bones.length && p !== i) threeBones[p].add(threeBones[i]);
+        else if (!root) root = threeBones[i];
+      }
+      if (!root) return { root: null, count: 0 };
+      const holder = new THREE.Object3D();
+      holder.add(root);
+      // UE Z-up -> three.js Y-up (geometri ile ayni donusum)
+      holder.rotateX(-Math.PI / 2);
+      holder.updateMatrixWorld(true);
+      return { root: holder, count: bones.length };
+    } catch {
+      return { root: null, count: 0 };
+    }
+  }, [view.bones, view.bonePosesB64]);
+
+  const skinSummary = useMemo<{ maxInfluences: number; weighted: number } | null>(() => {
+    const inf = view.influencesB64;
+    if (!inf) return null;
+    try {
+      const weights = b64ToTypedArray(inf.weightsB64, "f32") as Float32Array;
+      let maxInfluences = 0;
+      let weighted = 0;
+      for (let i = 0; i < view.vertexCount; i++) {
+        let n = 0;
+        for (let s = 0; s < 4; s++) {
+          if (weights[i * 4 + s] > 0.0001) n++;
+        }
+        if (n > maxInfluences) maxInfluences = n;
+        if (n > 1) weighted++;
+      }
+      return { maxInfluences, weighted };
+    } catch {
+      return null;
+    }
+  }, [view.influencesB64, view.vertexCount]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -165,6 +234,14 @@ export default function MeshViewer({ view }: { view: MeshViewPayload }) {
       meshes.push(part);
     }
 
+    // faz 3b: iskelet bind-poz ustu (SkeletonHelper - kemikler arasi cizgiler)
+    let skelHelper: THREE.SkeletonHelper | null = null;
+    if (skeletonRoot.root && showSkeleton) {
+      skelHelper = new THREE.SkeletonHelper(skeletonRoot.root);
+      scene.add(skelHelper);
+      scene.add(skeletonRoot.root);
+    }
+
     // otomatik cerceveleme
     const center = sphere?.center ?? new THREE.Vector3();
     controls.target.copy(center);
@@ -197,10 +274,11 @@ export default function MeshViewer({ view }: { view: MeshViewPayload }) {
       ro.disconnect();
       controls.dispose();
       for (const m of meshes) m.geometry.dispose();
+      if (skelHelper) skelHelper.dispose();
       renderer.dispose();
       if (renderer.domElement.parentElement === mount) mount.removeChild(renderer.domElement);
     };
-  }, [geometry, materials, hiddenSections]);
+  }, [geometry, materials, hiddenSections, skeletonRoot, showSkeleton]);
 
   const toggleSection = (i: number) => {
     setHiddenSections((prev) => {
@@ -235,6 +313,19 @@ export default function MeshViewer({ view }: { view: MeshViewPayload }) {
           >
             Wireframe
           </button>
+          {skeletonRoot.root && (
+            <button
+              type="button"
+              onClick={() => setShowSkeleton((s) => !s)}
+              className={`rounded border px-2 py-1 text-[10px] transition ${
+                showSkeleton
+                  ? "border-amber-500/60 bg-amber-600/20 text-amber-300"
+                  : "border-zinc-700 bg-zinc-900/80 text-zinc-300 hover:bg-zinc-800"
+              }`}
+            >
+              Iskelet ({skeletonRoot.count})
+            </button>
+          )}
           <span className="rounded border border-zinc-700 bg-zinc-900/80 px-2 py-1 text-[10px] text-zinc-400">
             Surukle: dondur · Tekerlek: zum · Sag tik: kaydir
           </span>
@@ -258,10 +349,40 @@ export default function MeshViewer({ view }: { view: MeshViewPayload }) {
                 className="inline-block h-2.5 w-2.5 rounded-sm"
                 style={{ backgroundColor: `#${SECTION_PALETTE[i % SECTION_PALETTE.length].toString(16).padStart(6, "0")}` }}
               />
-              Bolum {i} (mat {sec.materialIndex}, {sec.numTriangles} ucgen)
+              Bolum {i} (mat {sec.materialIndex}, {sec.numTriangles} ucgen
+              {sec.numSectionVertices !== undefined ? `, ${sec.numSectionVertices}v` : ""}
+              {sec.bDisabled ? ", devre-disi" : ""})
             </button>
           ))}
       </div>
+
+      {view.bones && view.bones.length > 0 && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+            <span className="font-medium text-zinc-300">Ref-skeleton</span>
+            <span>{view.bones.length} kemik</span>
+            {skinSummary && (
+              <>
+                <span>·</span>
+                <span>
+                  skin: maks {skinSummary.maxInfluences} influens/vertex, {skinSummary.weighted.toLocaleString("tr-TR")} cok-influenslu
+                </span>
+              </>
+            )}
+          </div>
+          <div className="max-h-40 space-y-1 overflow-y-auto pr-1 text-[10px] leading-relaxed text-zinc-400 [scrollbar-color:#52525b_transparent] [scrollbar-width:thin]">
+            {view.bones.map((b, i) => (
+              <div key={i} className="flex items-baseline gap-2">
+                <span className="w-8 shrink-0 text-right text-zinc-600">{i}</span>
+                <span className="text-zinc-300">{b.name}</span>
+                {b.parentIndex >= 0 && view.bones && view.bones[b.parentIndex] && (
+                  <span className="text-zinc-600">&larr; {view.bones[b.parentIndex].name}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
