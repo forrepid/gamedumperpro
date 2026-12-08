@@ -1,6 +1,114 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.4] — 2026-12-08
+
+### Eklendi — D-4 faz 3 tamamlandı: WebGL mesh önizleme (FModel/Snooper web karşılığı) + Epic sürüm eşiği düzeltmesi
+
+**Neden:** 6-depo entegrasyonunun (0.7.0-0.7.3) açık kalan SON maddesi:
+D-4 faz 3 "WebGL mesh önizleme" (ayrı planlama). Referans doğrulaması
+upstream master kaynak incelemesiyle yapıldı (kod kopyalaması yok, format
+davranışı referans):
+
+- **FabianFG/CUE4Parse** (FModel'in parse katmanı; Snooper repo bağlantısından
+  teyit): `UStaticMesh.cs` (post-props sırası: strip bayrakları + bCooked +
+  BodySetup + NavCollision + LightingGuid + Sockets), `FStaticMeshRenderData.cs`
+  (LOD dizisi + numInlinedLODs + nanite strip + inline representations +
+  distance-field blokları), `FStaticMeshLODResources.cs` (yeni format
+  bIsLODCookedOut/bInlined + SerializeBuffers; legacy SerializeBuffersLegacy),
+  `FStaticMeshSection.cs` (bForceOpaque 4.25+ / bVisibleInRayTracing 4.26+ /
+  bAffectDistanceFieldLighting UE5.1+), `FStaticMeshVertexBuffer.cs`
+  (bulk tangents + texcoords, dolgu kuralı NumVertices + NumTexCoords % 2),
+  `FRawStaticIndexBuffer.cs` (is32bit + bulk bytes + HasShouldExpandTo32Bit),
+  `FPositionVertexBuffer.cs` (3f float; LWC'de bile float), `FColorVertexBuffer.cs`,
+  `FPackedNormal.cs` (XOR 0x80808080, 4.20+), `FPackedRGBA16N.cs` (XOR 0x8000),
+  `FWeightedRandomSampler.cs` (Prob[] + Alias[] + TotalWeight), bulk başlığı
+  (FByteBulkDataHeader: inline/PayloadAtEndOfFile/separate-file/64-bit/çift).
+- **Epic FileVersionUE4 gerçek değerleri (KRİTİK DÜZELTME):** 3 bağımsız kaynak
+  çapraz-doğrulandı — Gildor UEViewer `Unreal/UE4Version.h` + CUE4Parse
+  `ObjectVersion.cs` + UAssetAPI `UE4VersionToObjectVersion.cs` aynı tabloyu
+  verir: TemplateIndex_IN_COOKED_EXPORTS = **508** (eskiden yanlış 226),
+  STRUCT_GUID_IN_PROPERTY_TAG = **441** (365), PROPERTY_GUID_IN_PROPERTY_TAG =
+  **503** (372), INNER_ARRAY_TAG_INFO = **500** (416), ENGINE_VERSION_OBJECT =
+  **336** (335), SERIALIZE_TEXT_IN_PACKAGES = **459** (265),
+  ADDED_PACKAGE_SUMMARY_LOCALIZATION_ID = **516** (325). Eski yanlış eşikler
+  4.13+ paketlerde aynı davranış veriyordu (empirik giriş-boyutu türetimi
+  telafi ediyordu); 4.0-4.12 arasında export giriş alanı kaymasına yol
+  açabilirdi. ueasset.ts eşikleri düzeltildi; mesh.ts aynı tabloyu kullanır.
+- **Custom version çözümü:** paket özetindeki custom version GUID'leri artık
+  yakalanıyor (ueasset.ts readSummary); FRenderingObjectVersion
+  (12F88B9F-...), FEditorObjectVersion (E4B068ED-...), FUE5ReleaseStreamObject
+  (D89B5E42-...) eşikleri Ar.CustomVer birebir; unversioned paketlerde
+  sürüm->release düşüş tablosu (UAssetAPI mapping).
+
+**Web platformu (sıfır-bağımlılık TS + three.js görüntüleyici):**
+
+- **`src/lib/analysis/mesh.ts` (YENİ modül):** StaticMesh render data tam
+  yürüyüşü — export önü (strip/bCooked/BodySetup/NavCollision/LightingGuid/
+  Sockets) + LOD kaynakları: bölümler (materyal aralıkları + bayraklar),
+  pozisyon buffer (stride/count/bulk 3f), tangent stream (düşük 2x FPackedNormal
+  / yüksek 2x FPackedRGBA16N; TangentY yazılmaz), texcoord stream (half/f32 +
+  dolgu), renk buffer (opsiyonel), ana/reversed/depth-only/reversed-depth/
+  wireframe/adjacency index bufferları (u16/u32 + expand bayrağı), ray tracing
+  geometry bulk (atlanır), WeightedRandomSampler'lar (Sections+1), non-inlined
+  LOD bulk başlığı (inline payload çözümü / dosya-sonu atlaması), nanite +
+  Lumen kartları + distance field: audio-visual stripped ise temiz atlama,
+  değilse dürüst duruş (mesh verisi zaten alınmış). Kepenkler: 8 LOD / 512
+  bölüm / 4M vertex / 12M index / 512MB bulk; asla-throw (her kesme notes'a).
+  Ayrıca `probeMeshExports` (hafif StaticMesh/SkeletalMesh taraması).
+- **SkeletMesh:** tespit edilir + dürüst not ("faz 3b ileri vade"); tam
+  serileştirme ayrı tur (FSkeletalMeshRenderData/chunks/skin weights büyük).
+- **GLB yazıcı** (`meshToGlb`): binary glTF 2.0 — POSITION/NORMAL/TEXCOORD_0
+  accessors (min/max hesaplı), bölümler primitive (materyal başına), u16/u32
+  index, 4-bayt hizalama, JSON+BIN chunk'ları; LOD filtresi.
+- **OBJ yazıcı** (`meshToObj`): v/vt/vn + bölümler g/usemtl/f (1-tabanlı).
+- **`/api/uploads/[id]/mesh` route (YENİ):** kardes .uexp eşleştirme (aynı
+  parentId klasör grubu / parent'sız en-yeni; yanıt meta), kardes .usmap
+  eşleştirme (assetdeep ile aynı), birleşik akis (asset+uexp — UAssetAPI
+  yönetimi), `?format=json|glb|obj`, `?lod=N`, `?export=i`, `?newformat=1|0`
+  (4.21-4.23 belirsizliği), `?full=1` (viewer 400k vertex kepenki kaldırır).
+- **ueasset.ts:** export girişlerine `dataPos` (property yürüyüşü bitişi —
+  render data başlangıcı); export tablosu türetimine GEVŞEK mod (cooked
+  paketlerde export verisi .uexp'e taşar — split yüklemede Asset/Mesh tespiti
+  artık çalışır; dürüst not).
+- **UI:** "Mesh" sekmesi (analyzer.tsx MeshPanel) — three.js WebGL görüntüleyici
+  (orbit kontrol, wireframe, bölüm görünürlüğü, Z-up->Y-up, otomatik
+  çerçeveleme, 8-renk bölüm paleti), istatistikler (export/sürüm/vertex/üçgen),
+  LOD seçici, LOD/bölüm tabloları, dürüst notlar, GLB/OBJ indirme; MeshViewer
+  dinamik import (ssr:false).
+- **Analiz hattı:** uasset/umap için `meshProbe` özeti (StaticMesh/SkeletalMesh
+  export taraması + not satırı).
+
+**Doğrulama:**
+
+- `scripts/verify-mesh.ts` (YENİ): sentetik cooked StaticMesh fixture'ları
+  (küp: 8 vertex / 12 üçgen / 1 bölüm; half UV + dolgu kuralı; packed normal
+  XOR; reversed trio; RT bulk PayloadAtEndOfFile; sampler'lar) —
+  **32 PASS / 0 FAIL**:
+  - Fixture 1: UE4.27 tag'li tek dosya — pozisyon/index/UV/normal/bölüm alanları
+    birebir; GLB magic/uzunluk/accessor min-max; OBJ satır sayıları.
+  - Fixture 2: .uasset+.uexp split (birleşik akis) + uexp'siz dürüst hata.
+  - Fixture 3: UE5.3 — nanite strip atlama notu; LWC altında pozisyonlar yine 3f.
+  - Fixture 4: UE4.22 legacy format (zorlama; Strides yok, expand yok).
+  - Fixture 5: probe regresyonu.
+- Regresyon: verify-unversioned.ts 30 PASS / 0 FAIL; verify-kismet-usmap.ts
+  38 PASS / 0 FAIL (ueasset.ts eşik düzeltmesi + gevşek türetim davranışı
+  değişmedi).
+- `bun run lint` temiz; `bunx tsc --noEmit` yeni dosyalarda 0 hata (baseline
+  korundu).
+- Canlı API: SM_Cube.uasset + SM_Cube.uexp klasör yükleme -> analiz notu
+  ("StaticMesh export ... Mesh sekmesi") + meshProbe; /mesh JSON (8v/12t/1s,
+  pozisyonlar birebir, uexp: sibling), GLB (magic glTF, accessor min [0,0,0]
+  max [100,100,100]), OBJ (v/f satırları) — hepsi 200.
+- Agent-browser uçtan uca: Mesh sekmesi açılır, WebGL canvas 816x418 render
+  eder, wireframe + bölüm görünürlüğü çalışır, mobil 390x844 düzeni sağlam,
+  footer yapışkan, konsol/sayfa hatası yok, Asset sekmesi regresyonsuz.
+
+**CAPABILITIES:** yeni 1.38 bölümü; 2.4-D tablosunda D-4 "TAMAMLANDI 0.7.0 +
+0.7.1 + 0.7.4 faz 3 (WebGL mesh önizleme)". 6-depo entegrasyonunda (D-1..D-6)
+açık madde KALMADI; SkeletalMesh tam serileştirme "faz 3b" olarak ayrı
+araştırma turu not edildi (2.4-D D-4 satırında). README sürüm satırı 0.7.4.
+
 ## [0.7.3] — 2026-12-07
 
 ### Eklendi — D-3 "ileri vade" tamamlandı: unversioned .uasset property yürüyüşü (.usmap schema)

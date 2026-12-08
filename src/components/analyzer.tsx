@@ -5,6 +5,7 @@
 // exe / dll / sys / apk / so / dex / zip yukle -> statik analiz + rapor
 // ----------------------------------------------------------------------------
 
+import dynamic from "next/dynamic";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
@@ -356,6 +357,13 @@ interface AnalysisResultShape {
     }[];
     notes: string[];
     error?: string;
+  };
+  // 0.7.4: mesh export taramasi (D-4 faz 3 - WebGL onizleme)
+  meshProbe?: {
+    kind: "staticmesh" | "skeletalmesh" | "none";
+    exportName?: string;
+    exportIndex?: number;
+    notes: string[];
   };
   // 0.7.2: .usmap sema (unversioned tip eslemeleri)
   usmapSchema?: {
@@ -1601,6 +1609,12 @@ function ResultPanel({
                 Asset ({r.assetDeep.exportCount})
               </TabsTrigger>
             )}
+            {r.meshProbe?.kind === "staticmesh" && (
+              <TabsTrigger value="mesh" className={TRIGGER_CLS}>
+                <Boxes className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+                Mesh
+              </TabsTrigger>
+            )}
             {r.usmapSchema && (
               <TabsTrigger value="usmap" className={TRIGGER_CLS}>
                 <Table2 className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
@@ -2687,6 +2701,11 @@ function ResultPanel({
           )}
 
           {/* ---------- ASSET DERINLIGI (0.7.0) ---------- */}
+          {r.meshProbe?.kind === "staticmesh" && (
+            <TabsContent value="mesh" className="mt-4">
+              <MeshPanel uploadId={detail.upload.id} probe={r.meshProbe} />
+            </TabsContent>
+          )}
           {r.assetDeep && (
             <TabsContent value="asset" className="mt-4">
               <AssetDeepTab uploadId={detail.upload.id} deep={r.assetDeep} />
@@ -5612,6 +5631,305 @@ function TextureTab({ uploadId, info }: { uploadId: string; info: NonNullable<An
             Cozum verisi alinamadi (ayrinti: /api/uploads/{uploadId}/texture).
           </div>
         )
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.4: Mesh paneli (D-4 faz 3 - WebGL onizleme; FModel/Snooper web karsiligi)
+// /api/uploads/[id]/mesh -> ozet + LOD secimi + three.js viewer + GLB/OBJ indirme
+// ---------------------------------------------------------------------------
+
+const MeshViewer = dynamic(() => import("@/components/mesh-viewer"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-[420px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950/60">
+      <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
+    </div>
+  ),
+});
+
+interface MeshApiPayload {
+  ok: boolean;
+  mesh?: {
+    exportName: string;
+    className: string;
+    engineVersion: string;
+    lodCount: number;
+    totalVertices: number;
+    totalTriangles: number;
+    complete: boolean;
+    lods: {
+      lodIndex: number;
+      vertexCount: number;
+      triangleCount: number;
+      sectionCount: number;
+      numTexCoords: number;
+      useFullPrecisionUVs: boolean;
+      useHighPrecisionTangents: boolean;
+      hasColors: boolean;
+      indices32: boolean;
+      maxDeviation?: number;
+      sections: {
+        materialIndex: number;
+        firstIndex: number;
+        numTriangles: number;
+        minVertexIndex: number;
+        maxVertexIndex: number;
+        bEnableCollision: boolean;
+        bCastShadow: boolean;
+        bForceOpaque?: boolean;
+        bVisibleInRayTracing?: boolean;
+        bAffectDistanceFieldLighting?: boolean;
+      }[];
+    }[];
+  };
+  uexp?: { id: string; fileName: string; matched: string } | null;
+  notes?: string[];
+  error?: string;
+  view?: {
+    lodIndex: number;
+    vertexCount: number;
+    triangleCount: number;
+    truncated: boolean;
+    indices32: boolean;
+    sections: {
+      materialIndex: number;
+      firstIndex: number;
+      numTriangles: number;
+      minVertexIndex: number;
+      maxVertexIndex: number;
+      bEnableCollision: boolean;
+      bCastShadow: boolean;
+    }[];
+    positionsB64: string;
+    normalsB64: string | null;
+    uvsB64: string | null;
+    colorsB64: string | null;
+    indicesB64: string;
+  } | null;
+}
+
+function MeshPanel({
+  uploadId,
+  probe,
+}: {
+  uploadId: string;
+  probe: NonNullable<AnalysisResultShape["meshProbe"]>;
+}) {
+  const [data, setData] = useState<MeshApiPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [lod, setLod] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/uploads/${uploadId}/mesh?lod=${lod}`)
+      .then((res) => res.json())
+      .then((j: MeshApiPayload) => {
+        if (live) setData(j);
+      })
+      .catch(() => {
+        if (live) setData(null);
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [uploadId, lod, reloadKey]);
+
+  if (probe.kind === "skeletalmesh") {
+    return (
+      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+        SkeletalMesh tespit edildi ({probe.exportName}) - tam serilestirme ayri tur (faz 3b); su an yalnizca
+        StaticMesh WebGL onizlemesi var.
+      </div>
+    );
+  }
+
+  const mesh = data?.mesh;
+  const view = data?.view;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MiniStat label="Export" value={mesh?.exportName ?? probe.exportName ?? "-"} />
+        <MiniStat label="Surum" value={mesh?.engineVersion ?? "-"} />
+        <MiniStat label="Vertex" value={mesh ? mesh.totalVertices.toLocaleString("tr-TR") : "-"} />
+        <MiniStat label="Ucgen" value={mesh ? mesh.totalTriangles.toLocaleString("tr-TR") : "-"} />
+      </div>
+
+      {loading ? (
+        <div className="flex h-[420px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950/60">
+          <Loader2 className="h-5 w-5 animate-spin text-zinc-500" />
+        </div>
+      ) : !data?.ok ? (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+          {data?.error ?? "Mesh verisi alinamadi"} - StaticMesh'i kardes .uexp dosyasiyla birlikte ayni klasore yukleyin.
+        </div>
+      ) : view ? (
+        <MeshViewer view={view} />
+      ) : (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+          Goruntulenebilir LOD verisi yok (audio-visual stripped ya da non-inlined .ubulk).
+        </div>
+      )}
+
+      {mesh && mesh.lodCount > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] text-zinc-500">LOD:</span>
+          {mesh.lods.map((l) => (
+            <Button
+              key={l.lodIndex}
+              size="sm"
+              variant={lod === l.lodIndex ? "default" : "outline"}
+              className={
+                lod === l.lodIndex
+                  ? "h-7 bg-emerald-600 px-2 text-[10px] text-zinc-950 hover:bg-emerald-500"
+                  : "h-7 border-zinc-700 px-2 text-[10px] text-zinc-300 hover:bg-zinc-800"
+              }
+              onClick={() => setLod(l.lodIndex)}
+            >
+              LOD{l.lodIndex} ({l.vertexCount.toLocaleString("tr-TR")}v)
+            </Button>
+          ))}
+        </div>
+      )}
+
+      {data?.notes && data.notes.length > 0 && (
+        <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+          <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wide text-zinc-500">Mesh notlari</p>
+          <ul className="list-inside list-disc space-y-0.5 text-[11px] text-zinc-400">
+            {data.notes.slice(0, 12).map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {mesh && mesh.lods.length > 0 && (
+        <div>
+          <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">LOD / bolum tablosu</p>
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="sticky top-0 bg-zinc-950/90 text-zinc-500">
+                <tr>
+                  <Th>LOD</Th>
+                  <Th>Vertex</Th>
+                  <Th>Ucgen</Th>
+                  <Th>Bolum</Th>
+                  <Th>UV</Th>
+                  <Th>Index</Th>
+                  <Th>Renk</Th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/60 font-mono text-zinc-300">
+                {mesh.lods.map((l) => (
+                  <tr key={l.lodIndex} className="hover:bg-zinc-800/40">
+                    <Td>{l.lodIndex}</Td>
+                    <Td>{l.vertexCount.toLocaleString("tr-TR")}</Td>
+                    <Td>{l.triangleCount.toLocaleString("tr-TR")}</Td>
+                    <Td>{l.sectionCount}</Td>
+                    <Td>
+                      {l.numTexCoords} set ({l.useFullPrecisionUVs ? "f32" : "half"})
+                    </Td>
+                    <Td>{l.indices32 ? "u32" : "u16"}</Td>
+                    <Td>{l.hasColors ? "var" : "-"}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {mesh && mesh.lods.some((l) => l.sections.length > 0) && (
+        <div>
+          <p className="mb-2 text-xs font-medium uppercase tracking-wide text-zinc-500">Bolumler (materyal araliklari)</p>
+          <div className="max-h-56 overflow-y-auto rounded-lg border border-zinc-800 scrollbar-thin">
+            <table className="w-full min-w-[560px] text-left text-xs">
+              <thead className="sticky top-0 bg-zinc-950/90 text-zinc-500">
+                <tr>
+                  <Th>Bolum</Th>
+                  <Th>Materyal</Th>
+                  <Th>FirstIndex</Th>
+                  <Th>Ucgen</Th>
+                  <Th>Vertex araligi</Th>
+                  <Th>Bayraklar</Th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/60 font-mono text-zinc-300">
+                {mesh.lods.flatMap((l) =>
+                  l.sections.map((s, i) => (
+                    <tr key={`${l.lodIndex}-${i}`} className="hover:bg-zinc-800/40">
+                      <Td>
+                        L{l.lodIndex}S{i}
+                      </Td>
+                      <Td>{s.materialIndex}</Td>
+                      <Td>{s.firstIndex}</Td>
+                      <Td>{s.numTriangles}</Td>
+                      <Td>
+                        {s.minVertexIndex}..{s.maxVertexIndex}
+                      </Td>
+                      <Td>
+                        <span className="font-sans text-[10px] text-zinc-500">
+                          {[
+                            s.bEnableCollision ? "collision" : null,
+                            s.bCastShadow ? "shadow" : null,
+                            s.bForceOpaque ? "opaque" : null,
+                            s.bVisibleInRayTracing === false ? "no-rt" : null,
+                            s.bAffectDistanceFieldLighting ? "df" : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        </span>
+                      </Td>
+                    </tr>
+                  )),
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {data?.ok && (
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={`/api/uploads/${uploadId}/mesh?format=glb&lod=${lod}`} download>
+            <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              GLB indir (glTF 2.0)
+            </Button>
+          </a>
+          <a href={`/api/uploads/${uploadId}/mesh?format=obj&lod=${lod}`} download>
+            <Button size="sm" variant="outline" className="border-zinc-700 text-zinc-300 hover:bg-zinc-800">
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              OBJ indir
+            </Button>
+          </a>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+            Yenile
+          </Button>
+          {data.uexp && (
+            <span className="text-[11px] text-zinc-500">
+              .uexp: {data.uexp.fileName} ({data.uexp.matched})
+            </span>
+          )}
+          {view?.truncated && (
+            <span className="text-[11px] text-amber-300/80">
+              gosterim kepenkli ({view.vertexCount.toLocaleString("tr-TR")} vertex; tam veri: GLB)
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

@@ -25,13 +25,20 @@
 // FileVersionUE4 degerleriyle birebir degildir (sayim anchor'lari 522
 // AUTOMATIC_VERSION'a oturmuyor); bu yuzden esik degerleri Epic
 // FileVersionUE4.h kaynak degerlerinden sabitlenmistir:
-//   VER_UE4_TemplateIndex_IN_COOKED_EXPORTS  = 226 (UE4.11)
-//   VER_UE4_STRUCT_GUID_IN_PROPERTY_TAG      = 365 (UE4.20)
-//   VER_UE4_PROPERTY_GUID_IN_PROPERTY_TAG    = 372 (UE4.21)
-//   VER_UE4_INNER_ARRAY_TAG_INFO             = 416 (UE4.21+)
-//   VER_UE4_ENGINE_VERSION_OBJECT            = 335
-//   VER_UE4_ADDED_PACKAGE_SUMMARY_LOCALIZATION_ID = 325
-//   VER_UE4_SERIALIZE_TEXT_IN_PACKAGES       = 265
+//   0.7.4 DUZELTME: esik sabitleri gercek Epic FileVersionUE4.h degerleriyle
+//   yeniden sabitlendi (3 bagimsiz kaynak capraz-dogrulandi: Gildor UEViewer
+//   Unreal/UE4Version.h + CUE4Parse ObjectVersion.cs + UAssetAPI
+//   UE4VersionToObjectVersion.cs ayni tabloyu verir):
+//   VER_UE4_TemplateIndex_IN_COOKED_EXPORTS  = 508 (UE4.13; eskiden yanlis 226)
+//   VER_UE4_STRUCT_GUID_IN_PROPERTY_TAG      = 441 (UE4.7;  eskiden yanlis 365)
+//   VER_UE4_PROPERTY_GUID_IN_PROPERTY_TAG    = 503 (UE4.11; eskiden yanlis 372)
+//   VER_UE4_INNER_ARRAY_TAG_INFO             = 500 (UE4.11; eskiden yanlis 416)
+//   VER_UE4_ENGINE_VERSION_OBJECT            = 336 (eskiden yanlis 335)
+//   VER_UE4_SERIALIZE_TEXT_IN_PACKAGES       = 459 (eskiden yanlis 265)
+//   VER_UE4_ADDED_PACKAGE_SUMMARY_LOCALIZATION_ID = 516 (eskiden yanlis 325)
+//   Eski yanlis esikler 4.13+ paketlerde ayni davranis veriyordu ( empirik
+//   giris-boyutu turetimi telafi ediyordu); 4.0-4.12 arasi paketlerde export
+//   giris alani kaymasina yol acabilirdi.
 // Ogrek-doyrulama: tablo giris boyutlari (import/export) acik-aralik
 // SPAN'indan (ImportOffset-ExportOffset, ilk export SerialOffset) IKI
 // GEMLI turetilir; surum esigiyle uyusmayan dosyalarda dogru layout secilir
@@ -76,13 +83,18 @@ const PKG_FILTER_EDITOR_ONLY = 0x80000000;
 const KISMET_CLASS_GATES = new Set(["Function", "UbergraphPage", "BlueprintGeneratedClass", "ScriptStruct"]);
 const CAP_MAX_SCRIPT = 8 * 1024 * 1024;
 
-const VER_TEMPLATEINDEX = 226;
-const VER_STRUCT_GUID = 365;
-const VER_PROP_GUID = 372;
-const VER_INNER_ARRAY_TAG = 416;
-const VER_ENGINE_VERSION_OBJECT = 335;
-const VER_LOCALIZATION_ID = 325;
-const VER_TEXT_IN_PACKAGES = 265;
+// 0.7.4: Epic FileVersionUE4.h gercek degerleri (capraz-dogrulandi: Gildor
+// UEViewer + CUE4Parse + UAssetAPI ayni tablo; bkz. dosya basindaki not)
+const VER_TEMPLATEINDEX = 508;
+const VER_STRUCT_GUID = 441;
+const VER_PROP_GUID = 503;
+const VER_INNER_ARRAY_TAG = 500;
+const VER_ENGINE_VERSION_OBJECT = 336;
+const VER_LOCALIZATION_ID = 516;
+const VER_TEXT_IN_PACKAGES = 459;
+void VER_ENGINE_VERSION_OBJECT;
+void VER_LOCALIZATION_ID;
+void VER_TEXT_IN_PACKAGES;
 
 const UE5_INITIAL = 1000;
 const UE5_NEW_TAG_FORMAT = 1012; // PROPERTY_TAG_COMPLETE_TYPE_NAME
@@ -247,6 +259,11 @@ interface Summary {
   unversioned: boolean;
 }
 
+/** 0.7.4: ozet ozeti + custom version GUID ciftleri (mesh.ts kullanir) */
+export interface UassetSummaryLight extends Summary {
+  customVersions: { guid: [number, number, number, number]; version: number }[];
+}
+
 // LocalizationId + GatherableTextData alanlari (325/265 esikleri) surume gore
 // degisir; iki olasilik da denenir, ExportOffset/ImportOffset'i header
 // icine dusuren secilir (empirik doyrulama - yorumdaki ONEMLI NOTLAR'a bak).
@@ -295,7 +312,7 @@ function resolveSummaryVariant(
   return null;
 }
 
-function readSummary(buf: Buffer): { s: Summary; notes: string[] } | null {
+function readSummary(buf: Buffer): { s: UassetSummaryLight; notes: string[] } | null {
   const notes: string[] = [];
   if (buf.length < 64) return null;
   if (buf.readUInt32LE(0) !== UASSET_MAGIC) return null;
@@ -316,14 +333,28 @@ function readSummary(buf: Buffer): { s: Summary; notes: string[] } | null {
   if (ue5 !== undefined && ue5 >= 1016) {
     notes.push("UE5.6+ (PACKAGE_SAVED_HASH) ozeti desteklenmiyor - kisim parse");
   }
-  // custom versions
+  // custom versions (0.7.4: mesh.ts custom-version esikleri icin GUID+deger
+  // ciftleri yakalanir - FRenderingObjectVersion vb. esikler birebir cozulur)
   const cvCount = buf.readInt32LE(p);
   p += 4;
   if (cvCount < 0 || cvCount > 4096) {
     notes.push("custom version sayisi gecersiz");
     return null;
   }
-  p += cvCount * 20;
+  const customVersions: { guid: [number, number, number, number]; version: number }[] = [];
+  for (let i = 0; i < cvCount; i++) {
+    if (p + 20 > buf.length) return null;
+    customVersions.push({
+      guid: [
+        buf.readUInt32LE(p),
+        buf.readUInt32LE(p + 4),
+        buf.readUInt32LE(p + 8),
+        buf.readUInt32LE(p + 12),
+      ],
+      version: buf.readInt32LE(p + 16),
+    });
+    p += 20;
+  }
   if (p + 4 > buf.length) return null;
   const totalHeaderSize = buf.readInt32LE(p);
   p += 4;
@@ -388,6 +419,7 @@ function readSummary(buf: Buffer): { s: Summary; notes: string[] } | null {
       softPathOffset,
       engineVersion,
       unversioned,
+      customVersions,
     },
     notes,
   };
@@ -466,19 +498,25 @@ function parseExports(
   s: Summary,
   names: string[],
   imports: UassetImportEntry[],
-): { exports: UassetExportEntry[]; entrySize: number; firstSerial: number } | null {
+  notes: string[],
+): { exports: UassetExportEntry[]; entrySize: number; firstSerial: number; relaxed: boolean } | null {
   void imports;
-  if (s.exportCount <= 0) return { exports: [], entrySize: 0, firstSerial: 0 };
+  if (s.exportCount <= 0) return { exports: [], entrySize: 0, firstSerial: 0, relaxed: false };
   if (s.exportOffset <= 0 || s.exportOffset >= buf.length) return null;
   // SerialSize/SerialOffset sabit konumda: ClassIndex4+SuperIndex4+Template4+
   // Outer4+ObjectName8+Flags4 = 28B sonra SerialSize (i64: 28..36, i32: 28..32),
   // SerialOffset (i64: 36..44, i32: 32..36). Giris boyutu EMPIRIK:
   // entrySize = (ilk SerialOffset - ExportOffset)/ExportCount.
+  // 0.7.4: cooked paketlerde export verisi .uexp'e tasiyabilir (split yukleme)
+  // -> ikinci GEVSEK turetim: off+size > buf.length kabul edilir (akis uexp'te
+  // devam eder; mesh.ts birlesik buffer kullanir). Durust not yazilir.
   const base = s.exportOffset;
   let entrySize = 0;
   let firstSerial = 0;
-  const derive = (size: number, off: number, minE: number, maxE: number): boolean => {
-    if (off <= base || off > buf.length || size < 0 || off + size > buf.length) return false;
+  let relaxed = false;
+  const derive = (size: number, off: number, minE: number, maxE: number, allowOverflow = false): boolean => {
+    if (off <= base || off > buf.length || size < 0) return false;
+    if (!allowOverflow && off + size > buf.length) return false;
     const span = off - base;
     if (span % s.exportCount !== 0) return false;
     const e = span / s.exportCount;
@@ -494,6 +532,16 @@ function parseExports(
   // i32 serial (UE4.19-): size@28 off@32 (giris ~68-88 B)
   if (!entrySize && base + 36 <= buf.length) {
     derive(buf.readInt32LE(base + 28), buf.readInt32LE(base + 32), 56, 96);
+  }
+  // gevsek turetim: export verisi dosya sinirini asiyor (split .uasset/.uexp)
+  if (!entrySize && base + 44 <= buf.length) {
+    if (derive(Number(buf.readBigInt64LE(base + 28)), Number(buf.readBigInt64LE(base + 36)), 80, 140, true)) {
+      relaxed = true;
+      notes.push("export verisi dosya sinirini asiyor (.uexp birlesik akisi varsayildi)");
+    } else if (base + 36 <= buf.length && derive(buf.readInt32LE(base + 28), buf.readInt32LE(base + 32), 56, 96, true)) {
+      relaxed = true;
+      notes.push("export verisi dosya sinirini asuyor (.uexp birlesik akisi varsayildi)");
+    }
   }
   if (!entrySize) return null;
   const i64Serial = entrySize >= 80;
@@ -522,8 +570,9 @@ function parseExports(
       serialSize = buf.readInt32LE(q);
       serialOffset = buf.readInt32LE(q + 4);
     }
-    if (serialOffset < base || serialOffset + serialSize > buf.length) {
+    if (serialOffset < base || (!relaxed && serialOffset + serialSize > buf.length)) {
       // ilk giriste dogrulanmisti; sonraki girislerde sapma -> kes
+      // (gevsek modda .uexp'e tasan export'lar kabul edilir)
       break;
     }
     const name = makeFname(names, objNameIdx & 0xffffffff, 0);
@@ -554,7 +603,7 @@ function parseExports(
     });
     p += entrySize;
   }
-  return { exports, entrySize, firstSerial };
+  return { exports, entrySize, firstSerial, relaxed };
 }
 
 // --- property agaci ----------------------------------------------------------
@@ -1089,7 +1138,7 @@ export function parseUassetDeepInfo(buf: Buffer, mappings?: UsmapInfo): UassetDe
   if (!nameOk && s.nameCount > 0) notes.push("isim tablosu tam okunamadi");
 
   const imp = parseImports(buf, s, names, notes);
-  const exp = parseExports(buf, s, names, imp.imports);
+  const exp = parseExports(buf, s, names, imp.imports, notes);
   if (exp === null) {
     return {
       kind: "uasset",
@@ -1209,6 +1258,8 @@ export function parseUassetDeepInfo(buf: Buffer, mappings?: UsmapInfo): UassetDe
           } else {
             e.propCount = 0;
           }
+          // 0.7.4: yuruyus tamamlanirsa son konumu kaydet (render data buradan)
+          if (props !== null) e.dataPos = uc.p;
           // Kismet bytecode: property yuruyusunden SONRA konum (StructExport
           // sirasi: property bag + i32 iCodeSize + i32 storageSize + storage)
           tryKismet(e, uc.p);
@@ -1232,6 +1283,9 @@ export function parseUassetDeepInfo(buf: Buffer, mappings?: UsmapInfo): UassetDe
     const props = readTagListClean(ctx, c, c.end, 0);
     e.props = props.length ? props : undefined;
     e.propCount = props.length;
+    // 0.7.4: tag yuruyusu tamamlanirsa son konumu kaydet (render data buradan;
+    // Kismet class'larinda tryKismet bu konumdan itibaren okur - oncesi)
+    e.dataPos = c.p;
     tryKismet(e, c.p);
     if (c.p < c.end && props.length > 0 && !e.kismet) {
       e.note = e.note ? `${e.note}; kisim` : "kisim (kalanki payload)";
@@ -1271,4 +1325,58 @@ export const parseUassetDeep = parseUassetDeepInfo;
 
 export function uassetToJson(info: UassetDeepInfo): string {
   return JSON.stringify(info, null, 2);
+}
+
+// ---------------------------------------------------------------------------
+// 0.7.4: mesh.ts icin acik yapisal acici (ozet + isim tablosu + import/export
+// tablolari). Mesh yuruyusu property yuruyusunden SONRAKI konuma (dataPos)
+// ihtiyac duydugu icin cagri tarafi once parseUassetDeepInfo calistirir; bu
+// acici yalnizca taze bir buffer (asset+uexp birlesimi) uzerinden tablolari
+// yeniden kurar (ayni fonksiyonlar, sifir tekrar).
+// ---------------------------------------------------------------------------
+
+export interface UassetOpenStructures {
+  summary: UassetSummaryLight;
+  names: string[];
+  imports: UassetImportEntry[];
+  exports: UassetExportEntry[];
+  entrySize: number;
+  notes: string[];
+}
+
+export function openUassetStructures(buf: Buffer): UassetOpenStructures | null {
+  const notes: string[] = [];
+  const sum = readSummary(buf);
+  if (!sum) return null;
+  const s = sum.s;
+  notes.push(...sum.notes);
+  const names: string[] = [];
+  const nameOk = readNameTable(buf, s.nameOffset, s.nameCount, names, s.legacy <= -8);
+  if (!nameOk && s.nameCount > 0) notes.push("isim tablosu tam okunamadi");
+  const imp = parseImports(buf, s, names, notes);
+  const exp = parseExports(buf, s, names, imp.imports, notes);
+  if (!exp) {
+    notes.push("export tablosu cozulemedi (giris boyutu turetilemedi)");
+    return {
+      summary: s,
+      names,
+      imports: imp.imports,
+      exports: [],
+      entrySize: 0,
+      notes,
+    };
+  }
+  return {
+    summary: s,
+    names,
+    imports: imp.imports,
+    exports: exp.exports,
+    entrySize: exp.entrySize,
+    notes,
+  };
+}
+
+// isim cozucu: FName idx+number -> string (mesh.ts inline FName okumasi)
+export function resolveUassetFname(names: string[], idx: number, num: number): string {
+  return makeFname(names, idx, num);
 }

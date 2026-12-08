@@ -115,14 +115,17 @@ referansı (MIT/Apache ekosistemde toplanmış format bilgisi zaten kamuya açı
 
 **Yapılacak (CAPABILITIES D-4):** yukarıdaki fazlar; Effort: faz başına orta.
 Lisans: GPL-3 (kod yok; referans yalnızca format bilgisi).
-**DURUM 0.7.3:** faz 1+2+4 TAMAMLANDI (0.7.0/0.7.1). Kalan tek madde faz 3
-"WebGL mesh önizleme" (ayrı planlama): kapsamı büyük — (a) cook edilmiş
-StaticMesh/SkeletalMesh serileştirme şablonları (LOD/vertex/index buffer
-biçimleri sürüm- ve oyuncu-bağımlı) + (b) Three.js tabanlı önizleme
-bileşeni (src/components içinde; pak/ucas'tan çekilen mesh verisiyle).
-Önerilen ilk adım: viewer altyapısı + OBJ/GLB dışa-aktarım hattı (mevcut
-paket dizin indexi + ileride IoStore çekme ile besleme); gerçek mesh
-serileştirme ayrı araştırma turu gerektirir.
+**DURUM 0.7.4:** faz 1+2+4 TAMAMLANDI (0.7.0/0.7.1); faz 3 "WebGL mesh
+önizleme" TAMAMLANDI (bkz. CAPABILITIES 1.38): StaticMesh render data tam
+yürüyüşü (mesh.ts; CUE4Parse davranışı referans — FabianFG/CUE4Parse'e taşınan
+reponun UStaticMesh/FStaticMeshRenderData/FStaticMeshLODResources/VertexBuffer/
+IndexBuffer kaynak incelemesi) + binary glTF 2.0 (GLB) + OBJ dışa aktarım +
+three.js WebGL görüntüleyici ("Mesh" sekmesi; orbit/wireframe/bölüm
+görünürlüğü) + kardes .uexp birleşik akis + epic sürüm eşiği düzeltmesi
+(TemplateIndex=508, StructGuid=441, PropertyGuid=503, InnerArrayTag=500 —
+3 bağımsız kaynak çapraz-dogrulandı) + paket-özeti custom version çözümü.
+Kalan: faz 3b SkeletalMesh tam serileştirme (FSkeletalMeshRenderData/
+chunks/skin weights — ayrı araştırma turu).
 
 ---
 

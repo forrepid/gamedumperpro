@@ -605,6 +605,7 @@ export interface AnalysisResult {
   vdf?: VdfInfo; // Steam VDF ozeti (Save Editor sekmesi)
   texture?: TextureInfo; // 0.7.0: doku konteyneri (DDS/KTX/PVR/ASTC)
   assetDeep?: UassetDeepInfo; // 0.7.0: uasset/umap derin parse (prop agaci ilk 48 export)
+  meshProbe?: MeshProbeInfo; // 0.7.4: StaticMesh/SkeletalMesh export taramasi (D-4 faz 3)
   usmapSchema?: UsmapInfo; // 0.7.2: .usmap sema (enum + struct tablolari)
   storeManifest?: StoreManifestInfo; // 0.7.0: Epic/Steam/GOG manifestosu
   crashLog?: CrashLogInfo; // 0.7.0: cokme gunlugu + .NET demystify
@@ -717,6 +718,14 @@ export interface UassetPropNode {
   size?: number;
 }
 
+// 0.7.4: StaticMesh/SkeletalMesh tarama ozeti (mesh.ts probeMeshExports; D-4 faz 3)
+export interface MeshProbeInfo {
+  kind: "staticmesh" | "skeletalmesh" | "none";
+  exportName?: string;
+  exportIndex?: number;
+  notes: string[];
+}
+
 export interface UassetExportEntry {
   index: number;
   name: string;
@@ -726,12 +735,14 @@ export interface UassetExportEntry {
   size: number;
   props?: UassetPropNode[];
   propCount: number;
+  // 0.7.4: property yuruyusu bittikten sonraki konum (render data / bulk
+  // verisi buradan baslar - mesh.ts StaticMesh yuruyusu bunu kullanir)
+  dataPos?: number;
   note?: string;
   // 0.7.2: Kismet (Blueprint) bytecode ozeti (Function/UbergraphPage/BGC export'lari)
   kismet?: KismetSummary;
   insns?: KismetInsn[];
 }
-
 // ---------------------------------------------------------------------------
 // 0.7.2: Kismet bytecode okuyucu (kismet.ts - UAssetAPI/CUE4Parse davranisi
 // referans: EExprToken tablosu + operand duzenleri kaynak dogrulamali)

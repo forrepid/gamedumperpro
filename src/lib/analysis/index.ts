@@ -36,6 +36,7 @@ import { maybeAnalyzeIl2CppBinary } from "./il2cppbin";
 import { parseGameFiles } from "./gamefiles";
 import { parseUassetDeep } from "./ueasset";
 import { parseUsmap } from "./usmap";
+import { probeMeshExports } from "./mesh";
 import { detectTexture, parseTexture } from "./texture";
 import { detectStoreManifest, parseStoreManifest } from "./storemanifest";
 import { parseCrashLog } from "./crashlog";
@@ -200,6 +201,7 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
   let mem: AnalysisResult["mem"];
   let texture: AnalysisResult["texture"];
   let assetDeep: AnalysisResult["assetDeep"];
+  let meshProbe: AnalysisResult["meshProbe"];
   let usmapSchema: AnalysisResult["usmapSchema"];
   let storeManifest: AnalysisResult["storeManifest"];
   let crashLog: AnalysisResult["crashLog"];
@@ -233,6 +235,25 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
       }
     } catch (e) {
       errors.push(`Asset derinligi hatasi: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // --- 0.7.4: mesh export taramasi (StaticMesh/SkeletalMesh; D-4 faz 3) -----
+  // Yalnizca ucuz export-tablosu taramasi; render data mesh route'ta istekle
+  // cozulur (kardes .uexp gerektirir).
+  if (kind === "uasset" || kind === "umap") {
+    try {
+      const probe = probeMeshExports(buf);
+      if (probe.kind !== "none") {
+        meshProbe = probe;
+        notes.push(
+          probe.kind === "staticmesh"
+            ? `StaticMesh export: "${probe.exportName}" - WebGL onizleme icin Mesh sekmesi (kardes .uexp ile)`
+            : `SkeletalMesh export: "${probe.exportName}" - tam serilestirme ileri vade (faz 3b)`,
+        );
+      }
+    } catch (e) {
+      errors.push(`Mesh taramasi hatasi: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -608,6 +629,7 @@ export function analyzeBuffer(buf: Buffer, fileName: string, opts: AnalyzeOption
     mem,
     texture,
     assetDeep,
+    meshProbe,
     usmapSchema,
     storeManifest,
     crashLog,

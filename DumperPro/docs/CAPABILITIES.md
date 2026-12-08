@@ -87,6 +87,10 @@ Web panel (Next.js):
   "Cokme Gunlugu" (.NET demystify) + pak v10/v11 derin dizin indexi
   (FModel hizasi; AES anahtar girdisi) + rapor "Kismi parse uyarilari"
   satirlarinin "ne oldu - neden - ne yapmali" zinciri
+- 0.7.4 "Mesh" sekmesi (6-depo entegrasyonu D-4 faz 3, bkz. 1.38): UE StaticMesh
+  WebGL onizleme (three.js: orbit/wireframe/bolum gorunurlugu) + GLB (binary
+  glTF 2.0) / OBJ disa aktarim + LOD/bolum tablolari (.uasset + kardes .uexp
+  birlesik akis; UE4.13-UE5.x yeni/eski format)
 - Turkce TXT rapor + games.ini taslagi + JSON indirme; yukleme gecmisi
   (SQLite/Prisma); API: /api/upload, /api/uploads[...], extract, report,
   /api/download
@@ -1142,6 +1146,66 @@ birebir).
 
 ---
 
+### 1.38 D-4 faz 3 (0.7.4): WebGL mesh onizleme - UE StaticMesh render data + GLB/OBJ + three.js (YENI - TAMAMLANDI)
+
+Oneri havuzu 2.4-D'nin son acik maddesi (6-depo entegrasyonu D-1..D-6
+tamamlandi). Upstream dogrulamasi 0.7.4'te birebir yapildi (kod kopyalamasi
+yok, format davranisi referans): FabianFG/CUE4Parse (Snooper/FModel'in parse
+katmani) `UStaticMesh.cs` (post-props: strip bayraklari + bCooked + BodySetup
++ NavCollision + LightingGuid + Sockets), `FStaticMeshRenderData.cs` (LODlar +
+numInlinedLODs + nanite strip + inline representations + distance field),
+`FStaticMeshLODResources.cs` (yeni format bIsLODCookedOut/bInlined +
+SerializeBuffers; legacy SerializeBuffersLegacy), `FStaticMeshSection.cs`
+(bForceOpaque 4.25+/bVisibleInRayTracing 4.26+/bAffectDistanceFieldLighting
+UE5.1+), `FStaticMeshVertexBuffer.cs` (bulk tangents/texcoords + dolgu kurali
+NumVertices + NumTexCoords % 2), `FRawStaticIndexBuffer.cs` (is32bit + bulk +
+HasShouldExpandTo32Bit), `FPositionVertexBuffer.cs` (3f; LWC'de bile float),
+`FColorVertexBuffer.cs`, `FPackedNormal.cs` (XOR 0x80808080, 4.20+),
+`FPackedRGBA16N.cs` (XOR 0x8000), `FWeightedRandomSampler.cs`, bulk basligi
+(FByteBulkDataHeader). Epic FileVersionUE4 esikleri 3 bagimsiz kaynaktan
+capraz-dogrulandi (Gildor UEViewer UE4Version.h + CUE4Parse ObjectVersion +
+UAssetAPI UE4VersionToObjectVersion): TemplateIndex_IN_COOKED_EXPORTS = 508,
+STRUCT_GUID = 441, PROPERTY_GUID = 503, INNER_ARRAY_TAG = 500,
+ENGINE_VERSION_OBJECT = 336 (ueasset.ts'deki eski yanlis 226/365/372/416/335
+degerleri duzeltildi - 4.0-4.12 paketlerde export giris kaymasi onlendi).
+Custom version GUID'leri paket ozetinden okunur (FRenderingObjectVersion /
+FEditorObjectVersion / FUE5ReleaseStreamObjectVersion - Ar.CustomVer birebir;
+unversioned'ta surum->release dusus tablosu).
+
+**Web platformu:**
+
+- **mesh.ts (YENI):** StaticMesh render data tam yuruyusu - export onu + LOD
+  kaynaklari (bolumler, pozisyon 3f, tangent stream dusuk/yuksek, texcoord
+  half/f32 + dolgu, renk, ana/reversed/depth-only/reversed-depth/wireframe/
+  adjacency index bufferlari, RT bulk atlama, WeightedRandomSampler'lar,
+  non-inlined LOD bulk basligi; nanite/kartlar/distance field: strip ise temiz
+  atlama, degilse durust durus). Kepenkler: 8 LOD / 512 bolum / 4M vertex /
+  12M index / 512MB bulk; asla-throw. probeMeshExports (hafif tarama).
+  SkeletalMesh: tespit + durust not (faz 3b ayri tur).
+- **GLB yazici:** binary glTF 2.0 (POSITION/NORMAL/TEXCOORD_0 accessors +
+  min/max, bolumler primitive, u16/u32 index, 4-B hiza) + **OBJ yazici**
+  (v/vt/vn + g/usemtl/f).
+- **/api/uploads/[id]/mesh route:** kardes .uexp eslestirme (parentId grubu /
+  en-yeni) + birlesik akis (UAssetAPI) + kardes .usmap + format/lod/export/
+  newformat/full paramlari (400k vertex viewer kepenki).
+- **ueasset.ts:** export girişlerine dataPos (property yuruyusu bitisi) +
+  export tablosu turetiminde GEVSEK mod (cooked'ta export verisi .uexp'e
+  tasiyor; split yuklemede Asset/Mesh tespiti artik calisir) + ozet custom
+  version yakalama + esik duzeltmesi.
+- **UI:** "Mesh" sekmesi (three.js WebGL goruntuleyici: orbit, wireframe,
+  bolum gorunurlugu, Z-up->Y-up, otomatik cerceveleme, 8-renk palet) +
+  istatistikler + LOD/bolum tablolari + durust notlar + GLB/OBJ indirme;
+  dinamik import (ssr:false). Analiz hattinda meshProbe ozeti.
+
+**Dogrulama:** scripts/verify-mesh.ts 32 PASS / 0 FAIL (UE4.27 yeni format
+birebir kup + GLB/OBJ; .uasset+.uexp split; UE5.3 nanite-strip; UE4.22 legacy;
+probe regresyon). Regresyon: verify-unversioned 30 PASS, verify-kismet-usmap
+38 PASS. Canli API: JSON/GLB/OBJ 200 + pozisyonlar birebir; agent-browser
+u2e (canvas render, wireframe, bolum gorunurlugu, mobil 390x844, footer,
+konsol hatasiz).
+
+---
+
 ## 2. YAPILACAKLAR (yol haritasi)
 
 ### 2.1 Kisa vade
@@ -1299,7 +1363,7 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 | D-1 | AssetRipper.TextureDecoder | MIT | TS doku cozucu (BC1/BC2/BC3/BC4/BC5/**BC7/BC6H** + ETC1/ETC2 + **ASTC LDR**) + DDS/KTX/KTX2/PVR/ASTC tani + PNG encoder + UI "Doku" sekmesi (kanal izolasyonu) | **TAMAMLANDI 0.7.0 + 0.7.1 faz 2** (bkz. 1.35: BC7/BC6H bcdec-referans 905/905 vektor; ASTC Arm-referans 64/64 blok; HDR CEM gri kepenk) |
 | D-2 | zydis | MIT | faz 1: TS disasm VEX uzantisi; faz 2: C++ vendoring + `--asm` | **TAMAMLANDI 0.7.0 faz 1 + 0.7.2 faz 2** (bkz. 1.34 + 1.36: Zydis v4.1.1 vendoring, `--asm`/`--asm-json`, blob dogrulamasi) |
 | D-3 | UAssetAPI | MIT | TS UE asset derin okuyucu: Import/Export tablolari (empirik giris boyutu) + property agaci (Int/Float/Str/Name/Bool/Enum/Object/Struct/Array/Set/Map/Delegate) + JSON (B-8 web karsiligi) | **TAMAMLANDI 0.7.0 + 0.7.2 faz 2/3 + 0.7.3 faz 4** (bkz. 1.36: Kismet bytecode okuyucu + .usmap sema okuyucu; bkz. 1.37: unversioned property yuruyusu - FUnversionedHeader fragment/zero-maske + schema-driven deger akisi + ozel struct formatlari + super sema zinciri + kardes usmap eslestirme UI rozetleri; 30 PASS fixture) |
-| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + (ileri) WebGL mesh | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; faz 3 WebGL mesh ileri vade) |
+| D-4 | FModel/Snooper (CUE4Parse) | GPL-3 (kod YOK) | pak directory index + AES index cozumleme + utoc dizin indexi + WebGL mesh onizleme | **TAMAMLANDI 0.7.0 faz 1+2 + 0.7.1 faz 4 + 0.7.4 faz 3** (bkz. 1.35: .utoc 21-B girdi duzeltmesi + dizin indexi paket adlari + chunk census + UI paneli; bkz. 1.38: StaticMesh render data + GLB/OBJ + three.js WebGL goruntuleyici; SkeletalMesh tam serilestirme faz 3b - ayri arastirma turu) |
 | D-5 | EpicManifestParser | MIT | Epic .manifest (legacy+modern magic) + .item/cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts) + depot manifest (yuzeyel) + GOG galaxy JSON + UI "Magaza" sekmesi | **TAMAMLANDI 0.7.0** |
 | D-6 | Ben.Demystifier | Apache-2.0 | .NET stack demystify (async/iterator/lambda/localfunc/generics) + Unity player.log / crash log gosterici + UI "Cokme" sekmesi | **TAMAMLANDI 0.7.0** (faz 2 hata-mesaj-zinciri dahil: demystifyAnalysisError + rapor uyarilari; bkz. 1.34) |
 
