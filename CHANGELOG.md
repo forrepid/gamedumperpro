@@ -1,6 +1,103 @@
 # Değişiklik Günlüğü
 
 
+## [0.7.7] — 2026-12-09
+
+### Eklendi — C++ motoru (DumperPro)
+
+- **B-3: kprobe/eBPF salt-okunur telemetri modülü `telemetry` 0.1.0** (öneri
+  havuzu B-3 / CROSSPLATFORM 2.1; CAPABILITIES 1.42; araştırma + tasarım:
+  `DumperPro/docs/TELEMETRY.md`):
+  - Sıfır bağımlılık: `linux/bpf.h` / `linux/perf_event.h` / libbpf **yok** —
+    minimal UAPI alt kümesi `Telemetry.h` içinde static_assert'li (bpf_cmd,
+    map/prog type, helper id'ler, `bpf_insn` 8 B, `bpf_attr` LP64 alt kümesi
+    20/32/48 B, `perf_event_attr` VER0 64 B; x86-64 `SYS_bpf=321` /
+    `SYS_perf_event_open=298` fallback'li)
+  - **eBPF backend**: `BPF_MAP_TYPE_ARRAY` harita + elle-assemble
+    `BPF_PROG_TYPE_KPROBE` **sayaç** programı (map_lookup_elem → BPF_XADD,
+    miss yolunda map_update_elem; ~22 insn; opkod aritmetiği
+    0xB7/0xBF/0x07/0x0F/0x15/0x05/0x95/0x85/0x7B/0x62/0xC3/0x79/0x18
+    compile-time kanıtlı) + `BPF_PROG_LOAD` (license "GPL",
+    kern_version=uname) + hata durumunda verifier-log'lu açıklama
+  - **Attach (libbpf'siz resmi yol)**: tracefs kprobe event id →
+    `perf_event_open(PERF_TYPE_TRACEPOINT)` CPU başına (pid=-1, cpu=N) →
+    `ioctl(PERF_EVENT_IOC_SET_BPF)` → ENABLE → pencere → DISABLE → `read()`
+    toplamı ↔ BPF sayacı → `dropped_estimate = total - counted`
+  - **tracefs backend**: `p:dp_telm_<n> <symbol>` + `enable` + `trace_pipe`
+    okuyucu thread (O_NONBLOCK + poll dilimleri) + `ParseTraceLines` toplama
+    + `-:<name>` kalıcı temizleme (silinemezse uyarı + manuel komut)
+  - **Auto bozulma zinciri**: bpf() capability probe → eBPF dene →
+    başarısızsa tracefs → ikisi de yoksa birleşik açıklamalı hata
+    (CAP_BPF / tracefs root / container sandbox); `--kprobe-mode bpf|tracefs`
+    ile zincir atlama
+  - Kapsam: yalnız SAYAÇ telemetri — program ctx dereference/argüman okuma
+    yapmaz (verifier-safe), salt-okunur, **anti-cheat bypass değildir**;
+    kallsyms sembol doğrulaması best-effort (kptr_restrict uyarısı)
+  - Platform kapılama: modül Windows/macOS'ta da derlenir; Run() non-Linux'ta
+    `ok=false` + "telemetry requires Linux" (ProcessReader gating deseni)
+- **CLI** (`--kprobe` bağımsız mod; binfold/asm deseni): `--kprobe <spec>`
+  (tekrarlanır; sembol veya `symbol+0xNN`), `--kprobe-mode
+  <auto|bpf|tracefs>`, `--kprobe-ms <n>` (1..60000, default 2000),
+  `--kprobe-json <file>`; `modes` sayacı + karşılıklı dışlama hata
+  metinleri güncellendi; `--help` örnek + bayrak satırları
+- **Registry**: `telemetry 0.1.0` satırı (`--modules` tablosu)
+- **B-9: GNames sağlık metrikleri + SDK tip denetimi** (öneri havuzu B-9 /
+  CAPABILITIES 1.43; `src/dump/TypeAudit.h/.cpp`, saf std include):
+  - Tip denetimi (`--type-audit`): alan tipi/boyut çözülebilirlik
+    (ElementSize·ArrayDim birincil; NameProperty=8, ptr=8, skalerler kanonik
+    yedek; FString/FText/container/struct **tahmin edilmez** → "unknown"),
+    ofset çakışma tespiti (aynı-ofset bitfield-bool kümesi tek 1-bayt span),
+    boşluk sayımı (ara + PropertiesSize kuyruğu), hizalama uyarıları
+    (skalerlerde doğal hizalama cap 8, yapılandırılmış tiplerde 4-bayt taban),
+    span > PropertiesSize mismatch
+  - Çıktı: stdout TYPE AUDIT REPORT (hizalı [STATUS] tablo + summary,
+    ilk 64 struct) + `<out>/type_audit.json` (elle serileştirilmiş
+    `dumperpro-type-audit` v1 şeması, stabil alan adları) +
+    `result.json` artifacts kaydı; `--no-sdk` ile de çalışır
+  - `--type-audit` bir mod değil: UE dump hattını (process/pid/file/device)
+    güçlendiren bayrak; graph/flow alt-bayrak deseniyle doğrulanır,
+    names-only kısmi çıkışta açıkça "skipped" uyarısı verir
+  - GNames sağlık metrikleri: `ComputeNameHealth` (count / printable% /
+    unique% / None-anchor) — her UE dump akışında "Names parsed" sonrası
+    tek satır `GNames health: ...`
+  - Registry: `types 0.5.1 → 0.5.2` (+ "SDK type audit (--type-audit)");
+    `--modules` satır tamponu 128 → 256 (uzun açıklama truncation'ı)
+- **B-9 CLI**: `--type-audit` bayrağı + `--help` örnek satırı
+
+### Doğrulama — C++ motoru
+- `tests/telemetry_harness.cpp` **59/59 PASS**: ParseTraceLines (klasik
+  ftrace satırı, `common_pid=` alanı, tireli comm, bozuk satır → unparsed,
+  pid kümeleri), UAPI sabitlerinin çalışma-zamanı aynası (opkodlar +
+  perf ioctl'ler), BuildReport satır/toplam/per-sec, BuildJson alan/escape,
+  Run() yetkisiz-konteyner temiz-basarisizlik sözleşmesi (crash/hang yok)
+  + boş probe listesi + explicit tracefs/bpf modları
+- Tam motor derlemesi temiz (zydis vendor 31 C objesi c11 + C++20 link)
+- `tests/typeaudit_harness.cpp` **109/109 PASS** (B-9): boyut çözücü tablosu
+  + unknown ilkesi, all-ok/çakışma/boşluk/bitfield-küme/hizalama/kalıtım-
+  bölgesi/exceeds/başlangıç-boşluğu örnekleri, AuditAll toplamları,
+  NameHealth printable/unique/None örnekleri, BuildText/BuildJson
+  substring + JSON escape + 64-struct metin kepeni. Sıfır yeni uyarı
+  (TypeAudit/ModuleRegistry/main dahil); regresyon: telemetry 59/59,
+  xref 44/44
+- Regresyon: `tests/xref_harness.cpp` **44/44 PASS** (değişiklik yok)
+- Canlı smoke (sandbox, uid != root, tracefs yok, bpf map create OK):
+  `--kprobe __x64_sys_openat --kprobe-ms 300` → "eBPF backend failed ...
+  falling back to tracefs" uyarısı + birleşik açıklamalı hata, ~1 sn,
+  asla askıda kalmaz. **Ayrıcalıklı yol (root/CAP_BPF, kernel 5.x+)
+  kullanıcı makinesinde doğrulanacak** — B-1 macOS örneğindeki gibi dürüst
+  not; `dropped_estimate` ve per-CPU sayaç davranışı orada sınanır.
+
+### Belgeler
+- `DumperPro/docs/TELEMETRY.md` (YENİ): araştırma + tasarım — iki sıfır-
+  bağımlılık yol, elle-assemble program + attach akışı, güvenlik/kapsam,
+  yetki matrisi + bozulma zinciri, CLI + JSON şeması + sınırlar, kaynaklar
+- `DumperPro/docs/CAPABILITIES.md`: 1.42 girdisi + B-3 satır durumu
+- `DumperPro/docs/CROSSPLATFORM.md`: §2.1 kprobes/eBPF satırı EKLENDİ,
+  yeni §5.4 telemetri notu
+- `docs/modules.md`: modül tablosuna `asm`/`telemetry` satırları + "Telemetry
+  Modülü" kullanım bölümü (backend'ler, yetki matrisi, temizleme garantisi)
+- `DumperPro/README.md`: 4 `--kprobe` bayrağı + bir kullanım örneği
+
 ## [0.7.6] — 2026-12-08
 
 ### Eklendi — C++ motoru (DumperPro)

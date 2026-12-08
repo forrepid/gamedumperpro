@@ -33,6 +33,10 @@ bcdec (MIT) ve uTinyRipper (MIT) kodlarından fork. Unity `TextureFormat` kapsam
 
 **Yapılacak (CAPABILITIES D-1):** `src/lib/analysis/texture.ts` + API + UI sekmesi.
 Effort: orta. Lisans: MIT (kod değil, format davranışı referansı — bcdec zaten MIT algoritma).
+**DURUM 0.7.0+0.7.1:** faz 1+2 TAMAMLANDI (bkz. CAPABILITIES 1.34/1.35: BC1/BC2/BC3/
+BC4/BC5 + ETC1/ETC2/EAC, DDS/KTX/KTX2/PVR/ASTC tanıma + PNG encoder + "Doku" sekmesi
+kanal izolasyonu; faz 2: BC7/BC6H bcdec-referans 905/905 vektör + ASTC LDR
+Arm-referans 64/64 blok + HDR CEM gri kepenk). Bu depo için açık madde KALMADI.
 
 ---
 
@@ -57,6 +61,9 @@ hattı decoder-free (E8/E9 sayacı + jcc taraması).
 
 **Yapılacak (CAPABILITIES D-2):** faz 1: TS disasm uzantısı; faz 2: C++ vendoring + `--asm`.
 Effort: faz 1 düşük / faz 2 orta-yüksek. Lisans: MIT.
+**DURUM 0.7.0+0.7.2:** faz 1+2 TAMAMLANDI (bkz. CAPABILITIES 1.34/1.36: TS disasm
+VEX uzunluk çözümü; Zydis v4.1.1 vendoring `DumperPro/vendor/zydis` + `asm 0.1.0`
+modülü + `--asm`/`--asm-json` + blob doğrulaması). Bu depo için açık madde KALMADI.
 
 ---
 
@@ -162,6 +169,10 @@ boyut toplamları, dosya sayımı, chunk istatistikleri, CDN URL listesi, arama)
 
 **Yapılacak (CAPABILITIES D-5):** `src/lib/analysis/storemanifest.ts` + API + UI.
 Effort: orta. Lisans: MIT.
+**DURUM 0.7.0:** TAMAMLANDI (bkz. CAPABILITIES 1.34: Epic .manifest legacy+modern
+magic + .item/.cloudappmanifest JSON + BuildManifest.xml + Steam .acf (vdf.ts
+sunum) + depot manifest yüzeysel yürüyüş + GOG galaxy JSON + "Mağaza" sekmesi).
+Bu depo için açık madde KALMADI.
 
 ---
 
@@ -186,6 +197,11 @@ kütüphane: async/iterator/lambda/local-function/tuple dönüş çözümleme.
 
 **Yapılacak (CAPABILITIES D-6):** `src/lib/analysis/crashlog.ts` + API + UI.
 Effort: düşük-orta. Lisans: Apache-2.0.
+**DURUM 0.7.0:** TAMAMLANDI (bkz. CAPABILITIES 1.34: .NET/Mono stack demystify —
+async/iterator/lambda/local-function/generics çözümleme + `--- End of stack trace
+---` zincir birleştirme + Unity player.log/crash log gösterici + "Çökme" sekmesi;
+faz 2 hata-mesaj-zinciri `demystifyAnalysisError` + rapor uyarıları dahil).
+Bu depo için açık madde KALMADI.
 
 ---
 

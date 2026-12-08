@@ -254,6 +254,10 @@ DumperPro.exe --list-processes --json            :: machine-readable DumperPro_O
 :: names/objects/offsets only (skip SDK generation)
 DumperPro.exe --file Game-Win64-Shipping.exe --no-sdk
 
+:: SDK type audit (0.7.7+): field size/offset/alignment checks + GNames health
+DumperPro.exe --process Game.exe --type-audit
+DumperPro.exe --file Game-Win64-Shipping.exe --type-audit   :: + <out>\type_audit.json
+
 :: verbose diagnostics
 DumperPro.exe --process Game.exe --verbose
 
@@ -274,6 +278,9 @@ DumperPro.exe --pid 1234 --module GameAssembly.dll --metadata global-metadata.da
 DumperPro.exe --hex --file Game.exe --hex-view 0x1000 --hex-code 0x140001000:24
 DumperPro.exe --hex --file Game.exe --hex-search "48 8B 05 ?? ?? ?? ?? 48 85 C0"
 DumperPro.exe --hex --file Game.exe --hex-patch "0x1000=90 E9" --hex-save patched.exe
+
+:: kprobe telemetry (0.7.7+, Linux, read-only call counting; root/CAP_BPF)
+DumperPro.exe --kprobe __x64_sys_openat --kprobe-ms 3000
 
 :: typed values (DataType module, little-endian)
 DumperPro.exe --hex --file Game.exe --hex-type 0x1000:16:float --hex-type 0x2000:8:ptr
@@ -313,8 +320,13 @@ DumperPro.exe --hex --process Game.exe --hex-patch "0x140001000=90" --hex-live
 | `--hex-live` | apply patches to the live process via memory write | off |
 | `--hex-bits <32\|64>` | code view mode | 64 |
 | `--hex-rows <n>` | default row count for views | 16 |
+| `--kprobe <spec>` | kprobe telemetry probe, repeatable: kernel symbol or `symbol+0xNN` (e.g. `__x64_sys_openat`); read-only call counting on Linux (tracefs kprobe_events + raw `bpf()` counting program, no libbpf; auto degradation eBPF -> tracefs) | - |
+| `--kprobe-mode <m>` | telemetry backend selection: `auto` (default) / `bpf` / `tracefs` | auto |
+| `--kprobe-ms <n>` | telemetry capture window in ms | 2000 (max 60000) |
+| `--kprobe-json <file>` | with `--kprobe`: also write a machine-readable JSON report | - |
 | `--probe <n>` | offset probe sample count | 400 |
 | `--no-sdk` | dump names/objects/offsets only, skip SDK generation | off |
+| `--type-audit` | SDK type audit over the UE dump outputs (0.7.7+): field type/size resolvability (unknown sizes are reported, never guessed), offset overlap (same-offset bitfield bool groups are one span), gap bytes, alignment warnings, span-vs-PropertiesSize mismatches; prints a TYPE AUDIT REPORT and writes `type_audit.json` (+ `GNames health` line). Augments the dump pipeline (--process/--pid/--file/--device); works with `--no-sdk` | off |
 | `--verbose` | detailed logging | off |
 | `--list-profiles` | print built-in game profiles and exit | - |
 | `--help` | usage | - |
@@ -370,6 +382,7 @@ The shipped `games.ini` documents every recognized dotted key
 | `DummyDll/` | Per-image compilable C# stubs (Il2CppDumper DummyDll parity) + build.bat |
 | `analysis_report.txt` / `analysis_report.json` | Static file analysis report (apk/zip/so/dex/il2cpp/vdex/oat) |
 | `names.json` / `objects.json` | JSON schemas of the live dumps (`--json`) |
+| `type_audit.json` | SDK type audit report (`--type-audit`, 0.7.7+): per-struct field checks + totals + GNames health |
 | `SDK/_basics.hpp` | Shared core types and defines used by the generated SDK |
 | `SDK/SDK.hpp` | Master include that pulls in every package |
 | `SDK/<Pkg>_classes.h` | UClass-derived classes for one package (members + functions) |

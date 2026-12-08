@@ -30,6 +30,7 @@
 #include "dump/BpScanner.h"
 #include "dump/VTableResolver.h"
 #include "dump/ResultExport.h"
+#include "dump/TypeAudit.h"
 #include "sig/SigFinder.h"
 #include "config/Config.h"
 #include "file/StaticAnalyzer.h"
@@ -41,6 +42,7 @@
 #include "il2cpp/Il2CppDummyDll.h"
 #include "core/ModuleRegistry.h"
 #include "binfold/BinFold.h"
+#include "telemetry/Telemetry.h"
 #include "graph/CallGraph.h"
 #include "graph/Xref.h"
 
@@ -95,6 +97,12 @@ struct Options {
     u64 asmLen = 0;                         // uzunluk (0 = dosya sonuna kadar, cap 1 MiB)
     fs::path asmJson;                       // --asm-json <file> opsiyonel JSON ciktisi
 
+    // ---- kprobe telemetri modu (telemetry modulu, B-3, 0.7.7) ----
+    std::vector<std::string> kprobes;       // --kprobe <spec> (tekrarlanir)
+    std::string kprobeMode = "auto";        // --kprobe-mode <auto|bpf|tracefs>
+    long kprobeMs = 2000;                   // --kprobe-ms <n> (1..60000)
+    fs::path kprobeJson;                    // --kprobe-json <file> opsiyonel JSON ciktisi
+
     // ---- graph/flow/xref/cfg modu (cagri grafigi + akis izi + xref, 0.6.6/0.6.7; cfg 0.7.0) ----
     bool graph = false;                     // --graph: cagri grafigi (dot/json/csv/txt)
     bool flow = false;                      // --flow: acilis -> kapanis akis izi
@@ -102,6 +110,11 @@ struct Options {
     bool cfg = false;                       // --cfg: temel blok grafigi (B-4, 0.7.0)
     std::string xrefQuery;                  // --graph-xref sorgu metni (opsiyonel)
     int graphMax = 1500;                    // --graph-max: dugum kepeni
+
+    // ---- SDK tip denetimi (B-9, 0.7.7) ----
+    // Mod DEGIL: mevcut UE dump modunu (process/pid/file/device) guclendiren
+    // bayrak; graph/flow alt-bayraklari gibi kisitlanir.
+    bool typeAudit = false;                 // --type-audit: SDK tip denetimi + type_audit.json
 };
 
 static void PrintUsage() {
@@ -127,6 +140,7 @@ static void PrintUsage() {
         "  DumperPro.exe --bindiff old.exe new.exe     binary diff: function GUIDs + similarity\n"
         "  DumperPro.exe --asm kod.bin 0x1000 64       Zydis x86-64 disassembly (Intel, gercek decoder)\n"
         "  DumperPro.exe --asm dump.bin --asm-json a.json  listing + JSON cikti\n"
+        "  DumperPro.exe --kprobe __x64_sys_openat --kprobe-ms 3000   kprobe cagri telemetrisi (Linux, salt-okunur)\n"
         "  DumperPro.exe --file oyun.exe --graph       cagri grafigi (dot/json/csv/txt)\n"
         "  DumperPro.exe --file oyun.dex --graph       DEX cagri grafigi (invoke-kind + method_ids)\n"
         "  DumperPro.exe --file oyun.exe --cfg         temel blok grafigi (cfg.json + dongu ozeti)\n"
@@ -134,6 +148,7 @@ static void PrintUsage() {
         "  DumperPro.exe --file oyun.exe --graph-xref Health   string/api xref sorgu\n"
         "  DumperPro.exe --file lib.so --graph --graph-max 4000  dugum kepeni ayari\n"
         "  DumperPro.exe --file GameAssembly.dll --metadata m.dat --graph  il2cpp adli graf\n"
+        "  DumperPro.exe --file Game-Win64-Shipping.exe --type-audit   SDK tip denetimi (type_audit.json)\n"
         "\n"
         "IL2CPP binary matching (Il2CppDumper second half):\n"
         "  DumperPro.exe --file GameAssembly.dll --metadata global-metadata.dat\n"
@@ -173,6 +188,13 @@ static void PrintUsage() {
         "                        listing cap 8192 instructions; undecodable bytes -> db 0xXX)\n"
         "  --asm-json <file>     with --asm: also write the listing as JSON\n"
         "                        (fields: offset, bytes hex, text)\n"
+        "  --kprobe <spec>       kprobe telemetry probe, repeatable: kernel symbol or\n"
+        "                        symbol+0xNN (e.g. __x64_sys_openat, do_sys_open+0x10);\n"
+        "                        read-only call counting on Linux (tracefs\n"
+        "                        kprobe_events + raw bpf() counting program; docs/TELEMETRY.md)\n"
+        "  --kprobe-mode <m>     telemetry backend: auto (default) | bpf | tracefs\n"
+        "  --kprobe-ms <n>       capture window in ms (default 2000, max 60000)\n"
+        "  --kprobe-json <file>  with --kprobe: also write a machine-readable JSON report\n"
         "  --out <dir>           output directory (default ./DumperPro_Out/<game>_<timestamp>)\n"
         "  --ini <games.ini>     config file (default ./games.ini)\n"
         "  --device <lc>         LeechCore device (fpga / file://dump.bin / dump://x.dmp - see docs/LEECH.md)\n"
@@ -202,6 +224,10 @@ static void PrintUsage() {
         "                        opsiyonel metin ile case-insensitive sorgu;\n"
         "                        outputs xref.{txt,json,csv} (+ xref_query.txt)\n"
         "  --graph-max <n>       graph/flow/xref node cap (default 1500)\n"
+        "  --type-audit          SDK tip denetimi (B-9): UE dump modu ciktilari uzerinde\n"
+        "                        alan tipi/boyut cozulebilirlik + ofset cakismasi + bosluk\n"
+        "                        + hizalama denetimi; TYPE AUDIT REPORT yazdirir +\n"
+        "                        <out>/type_audit.json yazar (--no-sdk ile de calisir)\n"
         "  --modules             list engine modules (registry) and exit\n"
         "  --list-processes      list running processes + engine hints (UE / Unity IL2CPP)\n"
         "  --deep                with --list-processes: verify UE version from live memory\n"
@@ -263,6 +289,13 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
             o.bindiffB = v2;
         }
         else if (a == "--bindiff-json") { std::string v; if (!next(v)) return false; o.bindiffJson = v; }
+        else if (a == "--kprobe") { if (!next(o.kprobes.emplace_back())) return false; }
+        else if (a == "--kprobe-mode") { if (!next(o.kprobeMode)) return false; }
+        else if (a == "--kprobe-ms") {
+            std::string v; if (!next(v)) return false;
+            o.kprobeMs = std::atol(v.c_str());
+        }
+        else if (a == "--kprobe-json") { std::string v; if (!next(v)) return false; o.kprobeJson = v; }
         else if (a == "--graph") { o.graph = true; }
         else if (a == "--cfg") { o.cfg = true; }
         else if (a == "--flow") { o.flow = true; }
@@ -276,6 +309,7 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
             o.graphMax = std::atoi(v.c_str());
             if (o.graphMax < 16 || o.graphMax > 1000000) { err = "--graph-max must be 16..1000000"; return false; }
         }
+        else if (a == "--type-audit") { o.typeAudit = true; }
         else if (a == "--hex") { o.hex = true; }
         else if (a == "--asm") {
             // --asm <file> [offset] [len]: offset/len 0x.. hex veya ondalik;
@@ -339,18 +373,28 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
 
     int modes = (o.process.empty() ? 0 : 1) + (o.pid ? 1 : 0) + (o.file.empty() ? 0 : 1) +
                 (o.device.empty() ? 0 : 1) + (o.rsp.empty() ? 0 : 1) + (o.serve ? 1 : 0) +
-                (o.bindiffA.empty() ? 0 : 1) + (o.asmFile.empty() ? 0 : 1);
+                (o.bindiffA.empty() ? 0 : 1) + (o.asmFile.empty() ? 0 : 1) +
+                (o.kprobes.empty() ? 0 : 1);
     if (o.listProcesses) {
         // list modu baska hedeflerle kombine edilemez (exit-once komutu, --modules gibi)
-        if (modes > 0) { err = "--list-processes cannot be combined with a target (--process/--pid/--file/--device/--rsp/--serve/--bindiff)"; return false; }
+        if (modes > 0) { err = "--list-processes cannot be combined with a target (--process/--pid/--file/--device/--rsp/--serve/--bindiff/--kprobe)"; return false; }
         return true;
     }
     if (o.deepScan) { err = "--deep requires --list-processes"; return false; }
-    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --rsp, --serve, --bindiff or --asm"; return false; }
-    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --rsp / --serve / --bindiff / --asm can be used"; return false; }
+    if (modes == 0) { err = "no target: use --process, --pid, --file, --device, --rsp, --serve, --bindiff, --asm or --kprobe"; return false; }
+    if (modes > 1) { err = "only one of --process / --pid / --file / --device / --rsp / --serve / --bindiff / --asm / --kprobe can be used"; return false; }
     if (!o.bindiffA.empty() && o.bindiffB.empty()) { err = "--bindiff needs two files: --bindiff <fileA> <fileB>"; return false; }
     if (!o.bindiffJson.empty() && o.bindiffA.empty()) { err = "--bindiff-json requires --bindiff"; return false; }
     if (!o.asmJson.empty() && o.asmFile.empty()) { err = "--asm-json requires --asm"; return false; }
+    // ---- kprobe telemetri dogrulamalari (B-3, 0.7.7) ----
+    if (!o.kprobeJson.empty() && o.kprobes.empty()) { err = "--kprobe-json requires --kprobe"; return false; }
+    if (!o.kprobes.empty() && (o.kprobeMs <= 0 || o.kprobeMs > 60000)) {
+        err = "--kprobe-ms must be 1..60000"; return false;
+    }
+    if (!o.kprobes.empty() &&
+        o.kprobeMode != "auto" && o.kprobeMode != "bpf" && o.kprobeMode != "tracefs") {
+        err = "--kprobe-mode must be auto, bpf or tracefs"; return false;
+    }
     if (!o.asmFile.empty() && (o.hex || o.graph || o.cfg || o.flow || o.xref ||
                                o.serve || !o.metadata.empty() || o.listProcesses)) {
         err = "--asm is a standalone file mode; combine only with --asm-json/--verbose"; return false;
@@ -378,6 +422,23 @@ static bool ParseArgs(int argc, char** argv, Options& o, std::string& err) {
         if (modes > 1) { err = "--graph/--cfg/--flow requires exactly one target: --file"; return false; }
     } else if (modes > 0 && (o.graphMax != 1500)) {
         err = "--graph-max requires --graph or --flow"; return false;
+    }
+    // ---- SDK tip denetimi dogrulamalari (B-9, 0.7.7) ----
+    // audit bir mod degildir: UE dump hattini (process/pid/file/device)
+    // guclendirir; graph/flow alt-bayraklari gibi sadece kendi ailesiyle kullanilir.
+    if (o.typeAudit) {
+        if (o.hex || o.graph || o.cfg || o.flow || o.xref || o.serve ||
+            !o.bindiffA.empty() || !o.asmFile.empty() || !o.kprobes.empty() ||
+            !o.metadata.empty() || !o.rsp.empty()) {
+            err = "--type-audit augments the UE dump pipeline only; it cannot be combined "
+                  "with --hex/--graph/--cfg/--flow/--graph-xref/--serve/--bindiff/--asm/"
+                  "--kprobe/--metadata/--rsp";
+            return false;
+        }
+        if (o.process.empty() && !o.pid && o.file.empty() && o.device.empty()) {
+            err = "--type-audit requires a dump target: --process/--pid/--file/--device";
+            return false;
+        }
     }
     return true;
 }
@@ -429,6 +490,56 @@ static void FillRunMode(const Options& opt, ResultManifest& rm) {
         rm.mode = "file";
         rm.target = opt.file.string();
     }
+}
+
+// ---- B-9 (0.7.7): type-audit girdisi toplama (glue) ----
+// Denetim cekirdegi dump/TypeAudit.cpp'te SAF'tir (harness yalnizca orayi
+// linkler); burada UEContext/ObjectArray uzerinden AuditStruct tablolari
+// doldurulur. SDKGenerator ile ayni gezinti kurallari: UClass + UScriptStruct,
+// alan basina name/type/offset/elementSize/arrayDim/bool mask/auxName.
+static size_t CollectTypeAuditInputs(UEContext& ctx, std::vector<dump::AuditStruct>& out) {
+    out.clear();
+    if (!ctx.objects || !ctx.objects->IsReady()) return 0;
+
+    constexpr size_t kMaxAuditStructs = 20000;   // sert kepen (SDK kMaxProps ruhu)
+    constexpr size_t kMaxAuditFields  = 512;     // struct basina alan kepeni
+
+    const i32 n = ctx.objects->Num();
+    for (i32 i = 0; i < n && out.size() < kMaxAuditStructs; i++) {
+        const u64 addr = ctx.objects->ObjectAt(i);
+        if (!addr) continue;
+        UEObject o(&ctx, addr, i);
+        const bool isClass  = o.IsClassObj();    // class name == "Class"
+        const bool isStruct = o.IsStructObj();   // class name == "ScriptStruct"
+        if (!isClass && !isStruct) continue;
+
+        dump::AuditStruct s;
+        s.name = o.GetName();
+        if (s.name.empty()) continue;
+        s.propertiesSize = o.GetPropertiesSize();
+        const u64 superAddr = o.GetSuper();
+        if (superAddr) {
+            UEObject sup(&ctx, superAddr, -1);
+            s.inheritedSize = sup.GetPropertiesSize();  // 0 = okunamadi/bilinmiyor
+        }
+        std::vector<UEObject::Prop> props = o.GetProperties();
+        if (props.size() > kMaxAuditFields) props.resize(kMaxAuditFields);
+        s.fields.reserve(props.size());
+        for (const UEObject::Prop& p : props) {
+            dump::AuditField f;
+            f.name = p.name;
+            f.type = p.type;
+            f.offset = p.offset;
+            f.elementSize = p.elementSize;
+            f.arrayDim = p.arrayDim;
+            f.byteMask = p.byteMask;
+            f.fieldMask = p.fieldMask;
+            f.auxName = p.auxName;
+            s.fields.push_back(std::move(f));
+        }
+        out.push_back(std::move(s));
+    }
+    return out.size();
 }
 
 // dosyanin ilk 4 baytindan PE olup olmadigini anlamak icin hafif koklama
@@ -959,6 +1070,51 @@ static int RunBindiffMode(const Options& opt) {
         out << binfold::BinFold::BuildJson(res, opt.bindiffA.filename().string(),
                                            opt.bindiffB.filename().string());
         Log::Ok("JSON written: %s", opt.bindiffJson.string().c_str());
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// --kprobe modu: telemetry modulu (B-3, 0.7.7) - salt-okunur kprobe cagri
+// sayaci. Backend zinciri auto: raw bpf() sayaç programi (CAP_BPF) ->
+// tracefs kprobe_events + trace_pipe okuyucu -> aciklayan hata. Detay:
+// docs/TELEMETRY.md ve src/telemetry/Telemetry.h
+// ---------------------------------------------------------------------------
+static int RunTelemetryMode(const Options& opt) {
+    Log::Banner("DumperPro - Kprobe Telemetri");
+
+    telemetry::TelemetryOptions topt;
+    for (const std::string& spec : opt.kprobes) {
+        telemetry::KprobeSpec sp;
+        sp.symbol = spec;                  // "symbol" veya "symbol+0xNN"
+        topt.probes.push_back(sp);
+    }
+    topt.durationMs = opt.kprobeMs;
+    topt.mode = opt.kprobeMode == "bpf"     ? telemetry::TelemetryMode::Bpf
+              : opt.kprobeMode == "tracefs" ? telemetry::TelemetryMode::Tracefs
+                                            : telemetry::TelemetryMode::Auto;
+
+    telemetry::TelemetryResult res;
+    if (!telemetry::Run(topt, res)) {
+        for (const std::string& w : res.warnings)
+            Log::Warn("%s", w.c_str());
+        FailWithHint("kprobe telemetry failed: " + res.error,
+                     "this mode needs root (or CAP_BPF + writable tracefs) on Linux; "
+                     "container sandboxes usually disable bpf() and tracefs; "
+                     "verify on a kernel 5.x+ machine you own");
+        return 4;
+    }
+
+    Log::Raw(telemetry::BuildReport(res, "DumperPro - Kprobe Telemetri"));
+
+    if (!opt.kprobeJson.empty()) {
+        std::ofstream out(opt.kprobeJson, std::ios::binary | std::ios::trunc);
+        if (!out.good()) {
+            FailWithHint("cannot write JSON: " + opt.kprobeJson.string(), "");
+            return 2;
+        }
+        out << telemetry::BuildJson(res, "DumperPro - Kprobe Telemetri");
+        Log::Ok("JSON written: %s", opt.kprobeJson.string().c_str());
     }
     return 0;
 }
@@ -1619,6 +1775,11 @@ int main(int argc, char** argv) {
         return RunAsmMode(opt);
     }
 
+    // ---- kprobe telemetri modu (telemetry module, B-3/0.7.7) ----
+    if (!opt.kprobes.empty()) {
+        return RunTelemetryMode(opt);
+    }
+
     // ---- cagri grafigi / akis izi / xref / cfg modu (0.6.6-0.7.0, yalniz --file) ----
     if (opt.graph || opt.cfg) {
         return RunGraphMode(opt);
@@ -1901,6 +2062,10 @@ int main(int argc, char** argv) {
             return 4;
         }
         Log::Ok("Names parsed: %llu entries (%s)", (unsigned long long)names.Num(), names.ModeInfo().c_str());
+        // B-9 (0.7.7): GNames saglik metrikleri - cikti kumesi uzerinden tek satir
+        // (count/printable/unique/None-anchor; NameArray parse-aninda ayni oraklari
+        // kullanir, burasi cikti-uzerinden serbest dogrulama)
+        Log::Info("GNames health: %s", dump::FormatNameHealth(dump::ComputeNameHealth(names.All())).c_str());
     }
 
     // ---- GObjects ----
@@ -1912,6 +2077,8 @@ int main(int argc, char** argv) {
     // nothing.
     auto writeNamesOnly = [&](const char* why) {
         Log::Warn("%s", why);
+        if (opt.typeAudit)
+            Log::Warn("--type-audit skipped (names-only partial output: GObjects unavailable)");
         DumpNames(ctx, outDir / "Names.txt");
         if (opt.json) DumpNamesJson(ctx, outDir / "names.json");
         WriteSignatureFiles(gameName, sigFinder, ver, outDir);
@@ -2058,6 +2225,39 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- B-9 (0.7.7): SDK tip denetimi (--type-audit) ----
+    // --no-sdk ile de calisir: denetim yalnizca GObjects alan tablolarini okur,
+    // SDK uretimiyle bagli degildir. Cikti: TYPE AUDIT REPORT (stdout) +
+    // <out>/type_audit.json yan dosyasi (stabil schema, dumperpro-type-audit).
+    bool typeAuditWritten = false;
+    if (opt.typeAudit) {
+        std::vector<dump::AuditStruct> auditInputs;
+        const size_t auditCount = CollectTypeAuditInputs(ctx, auditInputs);
+        if (!auditCount) {
+            Log::Warn("type audit: no class/struct fields collected (GObjects empty or unreadable)");
+        } else {
+            dump::NameHealth nh;
+            const bool haveNames = ctx.names && ctx.names->Num() > 0;
+            if (haveNames) nh = dump::ComputeNameHealth(ctx.names->All());
+            dump::TypeAuditReport rep = dump::AuditAll(auditInputs, haveNames ? &nh : nullptr);
+            Log::Raw(rep.BuildText());
+
+            std::ofstream af(outDir / "type_audit.json", std::ios::binary);
+            if (af.good()) {
+                af << rep.BuildJson();
+                af.flush();
+            }
+            if (af.good()) {
+                typeAuditWritten = true;
+                Log::Ok("type_audit.json written (%llu structs, %llu fields, %.1f%% resolvable, %llu gap bytes)",
+                        (unsigned long long)rep.totals.structs, (unsigned long long)rep.totals.fields,
+                        rep.totals.resolvablePct, (unsigned long long)rep.totals.gapBytes);
+            } else {
+                Log::Warn("type_audit.json could not be written");
+            }
+        }
+    }
+
     // ---- signature files ----
     WriteSignatureFiles(gameName, sigFinder2, ver, outDir);
 
@@ -2141,6 +2341,7 @@ int main(int argc, char** argv) {
         if (bpWritten) {
             rm.artifacts.push_back(BpScanner::TxtName(gameName));
         }
+        if (typeAuditWritten) rm.artifacts.push_back("type_audit.json");
         if (WriteResultManifest(outDir / "result.json", rm))
             Log::Ok("result.json written (web platform import manifest)");
     }

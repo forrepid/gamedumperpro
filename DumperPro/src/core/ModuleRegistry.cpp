@@ -39,11 +39,12 @@ void ModuleRegistry::RegisterBuiltins() {
     Register({"dump",    "0.3.0", "SDK header/struct generation (SDKGenerator + Dumps)"});
     Register({"hex",     "0.3.0", "hex/code/binary/typed view, AOB+typed search, patch/undo/save (--hex)"});
     Register({"live-rsp", "0.6.1", "GDB RSP client reader: Android emulator/QEMU gdbstub memory access (--rsp, ELF live)"});
-    Register({"types",   "0.5.1", "central data-type registry: decode/encode i8..u64/f32/f64/bool/bit/str/str16/ptr/vec2-4 (LE)"});
+    Register({"types",   "0.5.2", "central data-type registry: decode/encode i8..u64/f32/f64/bool/bit/str/str16/ptr/vec2-4 (LE) + SDK type audit (--type-audit)"});
     Register({"net",     "0.3.0", "--serve HTTP upload + analysis server"});
     Register({"config",  "0.3.0", "games.ini profiles + built-in offset profiles"});
     Register({"binfold", "0.1.0", "binary diff/similarity: WARP function GUIDs + constraint matching"});
     Register({"asm",     "0.1.0", "Zydis x86/x86-64 disassembler (vendored v4.1.1, MIT): --asm <file> [offset] [len] + --asm-json"});
+    Register({"telemetry", "0.1.0", "kprobe/eBPF read-only call-count telemetry (tracefs + raw bpf(), --kprobe)"});
 }
 
 const std::vector<EngineModule>& ModuleRegistry::Modules() {
@@ -60,7 +61,7 @@ std::string ModuleRegistry::BuildTable() {
     }
 
     std::string out;
-    char buf[128];
+    char buf[256]; // uzun satirlar truncation ile sonraki satirla birlesmesin (types 0.5.2 aciklamasi)
     snprintf(buf, sizeof(buf), "%-*s  %-*s  DESCRIPTION\n", (int)wName, "NAME", (int)wVer, "VERSION");
     out += buf;
     snprintf(buf, sizeof(buf), "%-*s  %-*s  %s\n", (int)wName, std::string(wName, '-').c_str(),

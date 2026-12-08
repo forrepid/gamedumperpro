@@ -1414,6 +1414,134 @@ temiz.
 
 ---
 
+### 1.42 B-3 (0.7.7): eBPF/kprobes salt-okunur telemetri modulu (YENI - TAMAMLANDI)
+
+Oneri havuzu B-3: "eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac
+gerektirir)". Sifir-bagimlilik motor modulu olarak gerceklesti
+(`src/telemetry/Telemetry.h/.cpp`, modul `telemetry` 0.1.0; arastirma/tasarim:
+`docs/TELEMETRY.md`): linux/bpf.h / perf_event.h / libbpf YOK — minimal UAPI
+alt kumesi header'da static_assert'li (bpf_cmd/map_type/prog_type/helper id,
+bpf_insn 8 B, bpf_attr LP64 alt kumesi 20/32/48 B, perf_event_attr VER0 64 B,
+x86-64 SYS_bpf=321 / SYS_perf_event_open=298 fallback'li).
+
+- **Iki backend:** (a) `tracefs-kprobe` — kprobe_events'a `p:dp_telm_<n>
+  <symbol>` yazma + `events/kprobes/<name>/enable` + trace_pipe reader thread
+  (O_NONBLOCK + poll 100 ms dilimleri) + ParseTraceLines toplama + `-:<name>`
+  kalici temizleme; (b) `eBPF(kprobe)` — BPF_MAP_TYPE_ARRAY harita + elle-
+  assemble BPF_PROG_TYPE_KPROBE sayac programi (map_lookup_elem -> BPF_XADD
+  veya map_update_elem kurulumu; ~22 insn, atlama ofsetleri pc+1+off; opkod
+  aritmetigi 0xB7/0xBF/0x07/0x0F/0x15/0x05/0x95/0x85/0x7B/0x62/0xC3/0x79/0x18
+  static_assert ile kanitli) + bpf(BPF_PROG_LOAD, license="GPL",
+  kern_version=uname) + verifier-log'lu hata metni.
+- **Attach (libbpf'siz resmi yol):** tracefs event id
+  (`events/kprobes/<name>/id`) -> perf_event_open(PERF_TYPE_TRACEPOINT=2,
+  attr.size=64, disabled=1) CPU basina (pid=-1, cpu=N) ->
+  ioctl(PERF_EVENT_IOC_SET_BPF) -> ENABLE -> pencere -> DISABLE -> read()
+  toplam -> BPF_MAP_LOOKUP_ELEM sayac -> droppedEstimate = total - counted.
+  perf ioctl degerleri asm-generic _IOC kodlamasiyla: ENABLE=0x2400,
+  DISABLE=0x2401, SET_BPF=0x40042408 (_IOW('$',8,__u32); ham 0x2408 degil —
+  yon+boyut bitleri zorunlu).
+- **Kapsam:** yalniz SAYAC telemetri — program ctx dereference/arguman okuma
+  yapmaz (verifier-safe), salt-okunur, anti-cheat bypass DEGIL (CAPABILITIES
+  §3 ile ayni not). Event adi deseni dp_telm_<n>; yaratma oncesi `-:<name>`
+  best-effort leftover temizligi; kallsyms dogrulamasi best-effort
+  (kptr_restrict uyarisi).
+- **CLI:** `--kprobe <spec>` (tekrarlanir; sembol veya sembol+0xNN),
+  `--kprobe-mode <auto|bpf|tracefs>` (default auto),
+  `--kprobe-ms <n>` (1..60000, default 2000), `--kprobe-json <file>`.
+  modes sayacina girdi (--kprobe tek basina bir mod; --kprobe-json/--kprobe-ms/
+  --kprobe-mode yardimci bayrak). Auto bozulma zinciri: bpf probe ->
+  eBPF -> tracefs -> birlesik aciklamali hata (CAP_BPF / tracefs root /
+  container sandbox).
+- Platform kapilama: modul Windows/macOS'ta da DERLENIR (CMake glob);
+  Run() non-Linux'ta ok=false + "telemetry requires Linux" (ProcessReader
+  platform gating deseni). Non-Linux'ta saf fonksiyonlar
+  (ParseTraceLines/BuildReport/BuildJson) tam calisir.
+
+**Dogrulama:** tests/telemetry_harness.cpp **59/59 PASS** (ParseTraceLines
+klasik/common_pid/bozuk satir + pid kumeleri; UAPI sabitlerinin calisma-
+zamani aynasi; BuildReport satir/toplam; BuildJson alan/escape; Run()
+yetkisiz-konteyner temiz-basarisizlik sozlesmesi + bos probe listesi).
+Tam motor derlemesi temiz (zydis vendor 31 C objesi c11 + C++20 link;
+--modules tablosuna telemetry satiri eklendi). Canli smoke (sandbox,
+uid!=root, tracefs yok): `--kprobe __x64_sys_openat --kprobe-ms 300` ->
+"eBPF backend failed ... falling back to tracefs" uyarisi + birlesik hata,
+~1 sn, asla askida kalmaz. **bpf()/tracefs ayrıcalikli yolu sandbox'ta
+kapali; kullanici makinesinde (kernel 5.x+, root/CAP_BPF) dogrulama
+beklenir** — B-1 macOS ornegindeki gibi durlust not.
+
+---
+
+### 1.43 B-9 (0.7.7): GNames saglik metrikleri + SDK tip denetimi (YENI - TAMAMLANDI)
+
+Oneri havuzu B-9: "GNames cikarma + veri tipi denetimi adimlarinin 2.2
+kapsamina genisletilmesi" (2.5'teki ilk onay-bekleyen not). Arastirma sonucu
+kapsam iki parcaya indirildi:
+
+**Zaten vardi (arastirma bulgusu - tekrar YAZILMADI):**
+- `src/ue/NameArray.cpp`: FNamePool (UE4.23+) + legacy TNameEntryArray
+  (4.20-4.22) parsing, "None" anchor giris dogrulamasi, printable-oracle,
+  XOR-32 anahtar kurtarmasi + sifreli-havuz tespiti (CAPABILITIES 1.25).
+- `src/sig/SigFinder.cpp:58-67`: 5 FNamePool aday imzasi (UE4/UE5 karisik).
+- `src/core/DataType.*`: merkezi veri tipi kayit sistemi (types 0.5.1) -
+  decode/encode katmani zaten vardi; tip denetimi baska bir acikti.
+
+**Eksikti (yeni eklendi):** dump ciktilari uzerinde duzen denetimi yoktu -
+SDKGenerator alan kaydirma bosluklarini dolduruyor ama cakisma/hizalama/
+cozulemeyen-tip tespiti raporlamiyordu; GNames cikisi icin de
+count/unique/None-anchor ozeti yoktu.
+
+- **`src/dump/TypeAudit.h/.cpp` (dump::dump, SAF std include - harness
+  yalnizca bu dosyayi linkler):**
+  - `ResolveFieldSize`: birincil kaynak bellekten okunan
+    `ElementSize * ArrayDim`; okunamadiysa kanonik UE tablosu (NameProperty=8
+    [FName i32+i32, 4.23+ havuz yapisi dahil], ObjectProperty/ClassProperty=8,
+    skalerler 1/2/4/8). FString/FText/container/struct boyutlari TAHMIN
+    EDILMEZ - "unknown" listelenir (sessiz tahmin yok ilkesi).
+  - `RunStructAudit` denetimleri: (a) tip cozulebilirlik; (b) ofset
+    cakismalari - ayni ofset bitfield-bool kumesi TEK 1-bayt span olarak
+    birlestirilir (UE bool bit paketleme; EmitMembers kuraliyla ayni);
+    (c) bosluk sayimi (ara + PropertiesSize kuyrugu; super boyutu bilinmiyor
+    iken baslangic boslugu uyari, sayim degil); (d) hizalama uyarilari
+    (skalerlerde dogal hizalama cap 8; yapilandirilmis tiplerde evrensel
+    4-bayt taban - 16B float yapilari 4-hizali oldugu icin pow2-floor yanlis
+    pozatif uretmez); (e) span > beyan edilen PropertiesSize mismatch.
+  - `ComputeNameHealth`: count / printable% / unique% / None-anchor
+    (havuz girdisi 0 "None" oraginin cikti-uzerinde aynasi).
+  - Cikti: `TypeAuditReport` -> `BuildText()` (binfold rapor deseni, hizali
+    [STATUS] tablo + summary; metinde ilk 64 struct) + `BuildJson()`
+    (elle serilestirilmis, `{"format":"dumperpro-type-audit","version":1}`,
+    stabil alan adlari, JSON escape'li).
+- **CLI:** `--type-audit` - mod DEGIL, UE dump hattini (process/pid/file/
+  device) guclendiren bayrak. Dogrulama: graph/flow alt-bayraklari deseni -
+  --hex/--graph/--cfg/--flow/--graph-xref/--serve/--bindiff/--asm/--kprobe/
+  --metadata/--rsp ile birlesemez; dump hedefi olmadan hata. `--no-sdk` ile
+  de calisir (denetim yalnizca GObjects alan tablolarini okur). Cikti:
+  stdout TYPE AUDIT REPORT + `<out>/type_audit.json` yan dosyasi;
+  `result.json` artifacts listesine "type_audit.json" eklenir. names-only
+  kismi cikis yolunda acikca "skipped" uyarisi verir.
+- **Her zaman-acik satir:** "Names parsed" sonrasi `GNames health: count=...
+  printable=...% unique=...% None-anchor=yes/no` (Log::Info; ucuz O(n)).
+- **Registry:** `types` 0.5.1 -> 0.5.2 (+ "--type-audit" aciklamasi);
+  BuildTable satir tamponu 128 -> 256 (uzun aciklama snprintf truncation
+  ile sonraki satirla birlesiyordu - dogrulamada yakalandi).
+- **Glue:** main.cpp `CollectTypeAuditInputs` UEContext/ObjectArray uzerinden
+  UClass + UScriptStruct alan tablolarini toplar (SDKGenerator gezinti
+  kurallari; 20000 struct / 512 alan kepeni).
+
+**Dogrulama:** tests/typeaudit_harness.cpp **109/109 PASS** (boyut cozucu
+tablosu; all-ok/unknown/cakisma/bosluk/bitfield-kume/hizalama/kalitim-bolgesi/
+exceeds/baslangic-boslugu uzeleri; AuditAll toplamlari; NameHealth
+printable/unique/None uzeleri; BuildText/BuildJson substring + escape + kepen
+denetimleri). Tam motor derlemesi temiz (zydis vendor 31 C objesi c11 +
+C++20 link; **sifir uyari**, TypeAudit/ModuleRegistry/main degerisiklikleri
+dahil). Regresyon: telemetry harness 59/59, xref harness 44/44 (degisiklik
+yok). Uc-uca sentetik UE dump smoke'u YOK: mevcut fixtures (graph_test.dll vb.)
+UE GObjects calisma-zamani durumu tasimaz (1b dersi: cold image); --type-audit
+canli hedefte/kullanicinin dump dosyasinda sinanacak.
+
+---
+
 ## 2. YAPILACAKLAR (yol haritasi)
 
 ### 2.1 Kisa vade
@@ -1544,12 +1672,13 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 |---|---|---|---|
 | B-1 | macOS `mach_vm_read` okuma katmani (IMemoryReader) | CROSSPLATFORM.md 4/B-3; kullanici macOS'ta dogrulayacak | orta | **TAMAMLANDI 0.7.6** (bkz. 1.40: MachReader `#elif __APPLE__` dali; task_for_pid + mach_vm_read_overwrite + PROC_PIDREGIONPATHINFO modul yuruyusu; kullanici macOS makinesinde dogrulama beklenir) |
 | B-2 | pidfd tabanli PID-reuse guvenli reader | CROSSPLATFORM.md 2.1 | orta | **TAMAMLANDI 0.7.6** (bkz. 1.40: pidfd pin + re-verify fabrika + poll(POLLHUP) IsOK; proclinux harness 57/57) |
-| B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk |
+| B-3 | eBPF/kprobes salt-okunur telemetri (kernel 5.x+ arac gerektirir) | CROSSPLATFORM.md 2.1; kapsam buyuk - ozel proje | dusuk | **TAMAMLANDI 0.7.7** (bkz. 1.42: telemetry modulu 0.1.0 — tracefs kprobe_events + elle-assemble eBPF sayac programi, libbpf yok; --kprobe CLI + auto bozulma zinciri; harness 59/59; ayrıcalikli yol kullanici makinesinde dogrulanacak) |
 | B-4 | CFG (temel blok grafigi) --cfg: fonksiyon icinde jcc hedef keşfi | graph uzantisi; decoder-free jcc (0F 8x/7x rel) taramasi | **TAMAMLANDI 0.7.0** (cfg.json + dongu ozeti; decoder-free uzunluk cozucu; graph_test.dll ile dogrulandi) |
 | B-5 | String xref modulu: tum .rdata dizelerinin referans edildigi fonksiyonlar (ters indeks JSON) | graph verisi uzerine ucuz katman | **TAMAMLANDI 0.6.7** (bkz. 1.30) |
 | B-6 | Anti-cheat/packer raporu genisletme: import tablosundan bilinen AC DLL imza listesi + entropy paket ipuclarini rapor sekmesine | StaticAnalyzer uzantisi | **TAMAMLANDI 0.6.7** (bkz. 1.31) |
 | B-7 | Savegame sema cikarimi v2: farkli oyun kayitlarindan alan-kaydirma korelasyonu (binfold GUID'leri save chunk'larina) | BinFold + savegame | dusuk | **TAMAMLANDI 0.7.6** (bkz. 1.41: savecorrelate.ts + API + Save Editor "Korelasyon" karti; rsync semantigi kaymaya-dayanikli; verify 37/37) |
 | B-8 | UE .umap/.uasset prop tablosu (FModel derinligi) - name table + property serilestirme sablonlari | UniFormat uzerine | **TAMAMLANDI 0.7.0-web** (src/lib/analysis/ueasset.ts: import/export tablolari + property agaci + JSON; C++ UniFormat tarafindan bagimsiz) |
+| B-9 | GNames cikarma + veri tipi denetimi adimlarinin 2.2 kapsamina genisletilmesi | types + dump + ue | **TAMAMLANDI 0.7.7** (bkz. 1.43: dump/TypeAudit - tip/boyut cozulebilirlik + ofset cakisma + bosluk + hizalama denetimi, --type-audit CLI + type_audit.json; GNames saglik metrikleri count/printable/unique/None-anchor; pool/legacy parsing + XOR-32 oraklari zaten vardi, tekrar yazilmadi) |
 
 **C - Kullanici istegiyle yapilacaklar listesine alindi:**
 
@@ -1577,8 +1706,8 @@ x benzer arac kiyaslari (Il2CppDumper, FModel, patternsleuth, Ghidra headless).
 
 ### 2.5 Onay bekleyen arastirma notlari
 
-- GNames cikarma + veri tipi denetimi adimlarinin 2.2 kapsamina genisletilmesi
-  (onceki tur arastirmasindan tasind; kullanici onayi bekliyor).
+- Ilk not ("GNames cikarma + veri tipi denetimi adimlarinin 2.2 kapsamina
+  genisletilmesi") -> B-9 olarak TAMAMLANDI 0.7.7 (bkz. 1.43).
 - `LEECH.md` icindeki vmm.dll + `LcReadScatter` notu resmi yol haritasi
   satiri DEGILDIR - oneri havuzuna (A-1) tasindi.
 

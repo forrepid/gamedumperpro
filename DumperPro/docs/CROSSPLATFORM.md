@@ -40,7 +40,7 @@ defined(__linux__)` ile gerçek Linux okuyucuyla değiştirildi.
 | **`ptrace(PTRACE_ATTACH/SEIZE)`** | hedefi durdur, `PTRACE_PEEKDATA` | same-user/root; SEIZE kesinti yapmadan izler | İSTEĞE BAĞLI: tek başına okuma için gereksiz (proc/mem yeterli); **freeze-and-snapshot** senaryosu için sonraki dönem adayı |
 | **`pidfd_open` + `pidfd_getfd`** (5.6+) | pid ömrü güvenli tutamaçlar | kısıt yok | pid yeniden kullanımı (PID reuse) yarışını önler — **EKLENDİ (0.7.6)**: `pidfd_open` pin (SYS=434; kernel 5.3+) fabrikada "çöz→pin→re-verify" + `poll(POLLHUP)` tabanlı IsOK (bkz. CAPABILITIES 1.40; `pidfd_getfd` gerekmez — mem fd bizde, pin yeterli) |
 | **`/proc/<pid>/maps`** | modül/aralık envanteri | okunabilir | **EKLENDİ (0.6.6)** — ModuleInfo gerçekleme |
-| **kprobes / eBPF (bpf(kprobe_read))** | kernel tarafında okuma | root + CAP_BPF | anti-cheat bypass değil, **salt-okunur telemetri**; ayrı proje ölçeği — öneri havuzunda |
+| **kprobes / eBPF (bpf(kprobe_read))** | kernel tarafında okuma | root + CAP_BPF | anti-cheat bypass değil, **salt-okunur telemetri** — **EKLENDİ (0.7.7)**: `telemetry` modülü (0.1.0, `--kprobe`) — tracefs kprobe_events + elle-assemble eBPF sayaç programı (libbpf yok; minimal UAPI alt kümesi + static_assert; attach: perf tracepoint id + PERF_EVENT_IOC_SET_BPF; bkz. TELEMETRY.md + CAPABILITIES 1.42). Ayrıcalıklı yol kullanıcı makinesinde doğrulanacak |
 | **`/dev/mem`, `/dev/kmem`** | fiziksel bellek | root, `CONFIG_STRICT_DEVMEM` kapalıysa | modern çekirdekte kapalı — **kabul edildi: kullanma** |
 | **userfaultfd** | sayfa hatası yakalama | root/unprivileged_checkbox | dumper için gereksiz karmaşıklık — reddedildi |
 
@@ -134,6 +134,22 @@ sandbox'ta `--rsp` ile QEMU/emülatör hattı birebir çalışır (rsp fixture 3
 4. ~~**B-4 pidfd tabanlı reader sağlamlığı**~~ — **TAMAMLANDI 0.7.6**
    (bkz. CAPABILITIES 1.40: pidfd_open pin + çöz→pin→re-verify fabrika +
    poll(POLLHUP) IsOK; proclinux harness 57/57).
+
+### 5.4 Eklendi (0.7.7): kprobe/eBPF salt-okunur telemetri modülü
+
+L3 katmanının (privilege'lı izleme) ilk parçası `telemetry` modülü olarak
+gerçekleşti (0.6.6 kararının "eBPF (c) sonraki dönemler" maddesi):
+
+- `IMemoryReader`'a girmez — bağımsız modül + `--kprobe` CLI modu; yalnız
+  **sayaç** telemetri (argüman/bellek okuma yok, verifier-safe, salt-okunur).
+- İki sıfır-bağımlılık backend: tracefs `kprobe_events` + `trace_pipe` okuyucu
+  thread; raw `bpf()` syscall (SYS=321 x86-64) ile elle-assemble
+  `BPF_PROG_TYPE_KPROBE` sayaç programı + `perf_event_open(TRACEPOINT)` +
+  `PERF_EVENT_IOC_SET_BPF` attach'i (libbpf'siz resmi yol).
+- Auto bozulma zinciri: eBPF → tracefs → birleşik açıklamalı hata; Windows/
+  macOS derlemelerinde aynı API `"telemetry requires Linux"` döner.
+- Detay: `docs/TELEMETRY.md` (araştırma + tasarım + yetki matrisi),
+  `CAPABILITIES.md` 1.42, öneri havuzu B-3.
 
 ---
 

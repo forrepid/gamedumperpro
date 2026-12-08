@@ -67,10 +67,12 @@ public:
 | `file` | 0.3.0 | APK/ZIP/ELF/DEX/Mach-O/OAT-VDEX statik analiz hattı |
 | `dump` | 0.3.0 | SDK header/struct üretimi (SDKGenerator + Dumps) |
 | `hex` | 0.3.0 | hex/code/binary/typed görünüm, AOB+tipli arama, patch/undo/save (`--hex`) |
-| `types` | 0.5.1 | merkezi veri tipi kayıt sistemi: decode/encode i8..u64/f32/f64/bool/bit/str/str16/ptr/vec2-4 (LE) |
+| `types` | 0.5.2 | merkezi veri tipi kayıt sistemi: decode/encode i8..u64/f32/f64/bool/bit/str/str16/ptr/vec2-4 (LE) + SDK tip denetimi (`--type-audit`) |
 | `net` | 0.3.0 | `--serve` HTTP upload + analiz sunucusu |
 | `config` | 0.3.0 | games.ini profilleri + gömülü offset profilleri |
 | `binfold` | 0.1.0 | binary diff/benzerlik: WARP fonksiyon GUID'leri + constraint eşleme |
+| `asm` | 0.1.0 | Zydis x86/x86-64 disassembler (vendored v4.1.1): `--asm` |
+| `telemetry` | 0.1.0 | kprobe/eBPF salt-okunur çağrı-sayaç telemetri (tracefs + raw bpf(), `--kprobe`) |
 
 ### 1.5 `--modules` örnek çıktı
 
@@ -94,6 +96,8 @@ hex      0.3.0    hex/code/binary view, AOB search, patch/undo/save (--hex)
 net      0.3.0    --serve HTTP upload + analysis server
 config   0.3.0    games.ini profiles + built-in offset profiles
 binfold  0.1.0    binary diff/similarity: WARP function GUIDs + constraint matching
+asm      0.1.0    Zydis x86/x86-64 disassembler (vendored v4.1.1, MIT): --asm <file> [offset] [len] + --asm-json
+telemetry 0.1.0   kprobe/eBPF read-only call-count telemetry (tracefs + raw bpf(), --kprobe)
 ```
 
 Çıkış kodu: `0`.
@@ -203,7 +207,53 @@ iterasyon bunları "inferred" olarak kurtardı. Bu, binfold'un README'sindeki
 
 ---
 
-## 3. Yeni Modül Nasıl Eklenir? (adım adım)
+## 3. Telemetry Modülü (Kprobe/eBPF Salt-Okunur Telemetri, 0.7.7)
+
+### 3.1 Ne yapar?
+
+Kernel tarafındaki kprobe sembollerinin (örn. `__x64_sys_openat`) belli bir
+zaman penceresinde **kaç kez çağrıldığını** sayar (suggestion-pool B-3).
+Yalnızca SAYAÇ: argüman okuma yok, bellek okuma yok, yazma yok — verifier-
+safe, salt-okunur, anti-cheat bypass DEĞİL. Araştırma/tasarım detayı:
+`DumperPro/docs/TELEMETRY.md`.
+
+### 3.2 Kullanım
+
+```
+--kprobe <spec>          tekrarlanabilir; spec = sembol veya sembol+0xNN
+                         (örn. __x64_sys_openat, do_sys_open+0x10)
+--kprobe-mode <m>        backend: auto (varsayılan) | bpf | tracefs
+--kprobe-ms <n>          pencere 1..60000 ms (varsayılan 2000)
+--kprobe-json <f>        (--kprobe ile) makine-okur JSON raporu da yazar
+```
+
+```
+DumperPro.exe --kprobe __x64_sys_openat --kprobe-ms 3000
+DumperPro.exe --kprobe do_sys_open+0x10 --kprobe __x64_sys_read --kprobe-json tel.json
+```
+
+### 3.3 Backend'ler ve yetki gereksinimleri
+
+| Backend | Yol | Gereksinim |
+|---|---|---|
+| `eBPF(kprobe)` | raw `bpf()` syscall + elle-assemble KPROBE sayaç programı + `perf_event_open(TRACEPOINT)` + `PERF_EVENT_IOC_SET_BPF` attach | root / CAP_BPF (kernel 5.x+); `unprivileged_bpf_disabled=1` ise EPERM |
+| `tracefs-kprobe` | `kprobe_events` + `trace_pipe` okuyucu thread | root / yazılabilir tracefs (kernel 4.x+) |
+
+`auto` mod: bpf() capability probe → eBPF dene → başarısızsa tracefs → ikisi
+de yoksa birleşik açıklamalı hata (CAP_BPF / tracefs root / container
+sandbox). Windows/macOS derlemelerinde aynı API `"telemetry requires
+Linux"` döner (saf fonksiyonlar çalışır).
+
+### 3.4 Temizleme garantisi
+
+Event adları `dp_telm_<n>` desenindendir; yaratma öncesi `-:<name>` satırıyla
+kalıntı temizliği yapılır, çalışma sonunda event mutlaka silinir (silinemezse
+rapora uyarı + manuel komut önerisi düşer). perf/BPF fd'leri RAII benzeri
+düzende kapatılır.
+
+---
+
+## 4. Yeni Modül Nasıl Eklenir? (adım adım)
 
 1. **Kodunu yerleştir.** Yeni klasör: `DumperPro/src/<moduladi>/`.
    Tüm dosyalar `namespace dumper::...` kullanır, header guard `#pragma once`,

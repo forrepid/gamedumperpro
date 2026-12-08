@@ -192,7 +192,53 @@ Tam arastirma docs/CROSSPLATFORM.md'de; burada karar ozeti:
   iOS JB yollari - gerekceleri CROSSPLATFORM.md tablolarinda.
 
 ---
+
+## 8. GNames + tip denetimi (B-9, 0.7.7)
+
+Oneri havuzu notu: "GNames cikarma + veri tipi denetimi adimlarinin 2.2
+kapsamina genisletilmesi" (CAPABILITIES 2.5'teki ilk onay-bekleyen madde;
+kullanici acik madde kapatma talimatiyla onaylandi). Uygulama: CAPABILITIES
+1.43 + `src/dump/TypeAudit.h/.cpp` + `--type-audit`. Burada arastirma kararlari:
+
+1. **Kapsam arastirmasi kuculdu (dürüst kayit):** notun ilk yarisi zaten
+   yapilmisti - FNamePool (UE4.23+) + legacy TNameEntryArray parsing,
+   "None" anchor giris dogrulamasi, printable-oracle ve XOR-32 anahtar
+   kurtarmasi RESEARCH 3 / CAPABILITIES 1.25 kapsaminda vardi; SigFinder'da
+   5 FNamePool aday imzasi hazirdi. Tekrar YAZILMADI; yerine iki gercek
+   acik kapatildi.
+2. **GNames saglik metrikleri:** parse-anindaki oraklar (None anchor,
+   printable-oracle) cikti kumesi uzerinden serbest dogrulamaya acildi:
+   `ComputeNameHealth` (count / printable% / unique% / None-anchor) saf
+   fonksiyon, her UE dump akisinda "Names parsed" sonrasi tek satir
+   ozet verir. Not: unique% oncesi hicbir yerde hesaplanmiyordu; isim
+   havuzu kopya tekrarlarinin (orn. duplicate chunk okuma) tespitine
+   ilk kereliğine olanak saglar.
+3. **SDK tip denetimi (gercek acik):** dump ciktilarinda duzen denetimi
+   yoktu - SDKGenerator bosluklari dolduruyor (`uint8 UnknownData_...`)
+   ama cakisma, hizalama, cozulemeyen tip raporlamiyor. Kararlar:
+   - Boyut kaynaklari sirali: (1) bellekten okunan `ElementSize * ArrayDim`
+     (gercek deger), (2) kanonik UE tablosu yalnizca surumler arasi sabit
+     yerlesimler icin (NameProperty=8 [FName i32+i32; 4.23+ havuz yapisi
+     dahil], UObject*/UClass* = 8, skalerler 1/2/4/8). FString/FText/
+     container/struct boyutlari HICBIR kosulda tahmin edilmez - "unknown"
+     listelenir (sessiz tahmin yok ilkesi; FVector 12/24 float/double
+     yapilarina binaen struct boyutu era-bagimli oldugundan tabloya ALINMADI).
+   - Bitfield bool paketleme: ayni ofset bitfield-bool kumesi tek 1-bayt
+     span (SDKGenerator::EmitMembers bit kuraliyla ayni esik:
+     fieldMask!=0 && !=0xFF); farkli span cakismalari mismatch.
+   - Hizalama: skalerlerde dogal hizalama (cap 8), bitfield haric;
+     yapilandirilmis tiplerde evrensel 4-bayt taban - 16B float yapilari
+     (FQuat) 4-hizali oldugundan pow2-floor yanlis pozatif uretmez.
+   - Yapisi: denetim cekirdegi SAF std include (harness tek dosya linkler);
+     UEContext toplamasi main.cpp'te glue; cikti BuildText (binfold rapor
+     deseni) + BuildJson (dumperpro-type-audit v1).
+4. **Sonuc:** 2.5'teki ilk onay notu KAPANDI (B-9 -> TAMAMLANDI 0.7.7);
+   2.2 orta vade kapsamindaki "veri tipi denetimi" istegi types modulunun
+   0.5.2 aciklamasina islenmistir.
+
+---
 Bu dokuman yol haritasi maddeleriyle eslestirilir: 1 -> Dummy DLL, 2 -> ELF canli,
 3 -> FName sifreleme arastirmasi, 4 -> surucu imzalama, 5 -> pak listeleme,
-6 -> cagri grafigi + akis izi, 7 -> platform API (CROSSPLATFORM.md).
+6 -> cagri grafigi + akis izi, 7 -> platform API (CROSSPLATFORM.md),
+8 -> GNames + tip denetimi (CAPABILITIES 1.43, B-9).
 
